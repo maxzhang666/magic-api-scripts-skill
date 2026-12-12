@@ -1,94 +1,106 @@
----
-name: magic-api-script
-description: Write, review, explain, or debug API, function, and dynamic SQL scripts for this magic-api project. Use when working with MagicScript, magic-api script modules, request context, or db SQL markers.
----
+# magic-api 脚本与平台操作
 
-# magic-api 脚本编写规范
+一个 skill，覆盖 magic-api 的两半：**写脚本**和**操作平台**。它们不是并列关系——脚本编写是平台操作生命周期里的一个步骤。
 
-当任务要求编写、修改或排查本项目 magic-api 接口脚本、函数脚本或 SQL 动态片段时使用本 Skill。目标平台不是 Node.js 或浏览器，脚本由项目依赖的 `magic-script` 执行；本仓库当前将其版本固定为 `1.9.0`。
-
-本仓库当前版本为 magic-api `2.2.2`，依赖的 MagicScript 为 `1.9.0`。编写前先识别脚本类型，再按需读取附属参考；部署版本、插件和自定义模块可能与仓库不同。
-
-## 按需参考
-
-- [MagicScript 语法与核心模式](references/language-and-core-patterns.md)：脚本语法边界、经过仓库源码验证的模式和不确定语法的处理流程。
-- [请求上下文与内置模块](references/request-context-and-modules.md)：API 请求变量、模块能力、返回值和出站 HTTP。
-- [SQL、事务与数据安全](references/sql-and-data-safety.md)：SQL 标记、参数绑定、动态 SQL 标签、事务与安全审查。
-- [编写与验证流程](references/authoring-and-verification.md)：需求澄清、实现步骤、边界测试和交付说明。
-
-默认先读本文件；只有任务涉及相应主题时才加载参考文档。不要把一个参考文档里的示例当作适用于所有脚本类型。
-
-## 开始前确认
-
-1. 先确定目标是 API 脚本、函数脚本还是 SQL 动态片段。不同执行入口传入的上下文可能不同。
-2. 以当前部署的 magic-api 版本、编辑器补全和运行时调试结果为准。不要因为语法看起来像 JavaScript，就假定标准 JS/ES、Node.js 全局对象或第三方库可用。
-3. 内置模块以本项目代码为准；插件模块和自定义模块只有在目标部署已安装、注册后才能使用。对版本或运行环境不确定的 API，先查项目源码、模块提示或现有脚本，不要臆造。
-4. 不确定某项语法或方法是否受支持时，优先使用编辑器补全和目标运行时调试验证；不要仅凭 JavaScript 外观推断兼容性。
-
-## API 脚本上下文
-
-普通 API 请求执行时，接口参数和路径参数会按名称放入脚本上下文，因此可按标识符读取；路径参数同时可从 `path` 变量读取。项目还提供：
-
-| 变量 | 含义 |
-| --- | --- |
-| `body` | 已解析的请求体；仅在请求体存在时设置 |
-| `header` | 已验证的请求头映射 |
-| `path` | 路径参数映射 |
-| `cookie` | Cookie 上下文对象 |
-| `session` | Session 上下文对象 |
-
-不要把 query 参数假设成特殊的 `query` 对象：查询参数作为已声明的 API 参数直接注入脚本上下文。请求参数、请求体及路径参数的校验配置应在 API 定义中完成，不要只依赖脚本内判断。
-
-脚本执行结果会作为接口结果交给项目的结果处理器。正常返回业务值时，用 `return` 明确表达结果；只有需要自定义 HTTP 响应行为时才使用 `response` 模块。
-
-## 默认模块
-
-本项目自动配置以下常用模块；具体 Bean 可被应用自定义配置替换：
-
-- `db`：数据库操作。常用方法包括 `select`、`selectOne`、`selectValue`、`selectInt`、`count`、`insert`、`update`、`page`、`transaction` 和 `table`。`select` 返回列表，`selectOne` 返回单行或 `null`，`update` 返回受影响行数，`insert` 返回生成的主键。
-- `request`：`get()` 获取请求对象；`getValues(name)`、`getHeaders(name)` 读取多值参数或请求头；`getClientIP(...)` 获取客户端 IP；`getFile(name)` / `getFiles(name)` 获取上传文件。
-- `response`：`json(value)`、`text(text)`、`page(total, values)`、`download(value, filename)`、`image(value, mime)`、`redirect(url)`，以及 `addHeader`、`setHeader`、`end` 等响应操作。
-- `http`：通过 `connect(url)` 创建调用；可链式使用 `param`、`header`、`body`、`method`、`expectString` / `expectBytes`，最后调用 `get`、`post` 等方法或 `execute`。
-- `env`：`get(key)` 或 `get(key, defaultValue)` 读取 Spring 配置。
-
-Redis、MongoDB、Elasticsearch、Nebula 等模块来自可选插件或扩展，生成脚本前应确认目标应用是否引入并启用相应插件。
-
-## 数据库与 SQL
-
-`db` 的 SQL 方法接受 SQL 字符串；需要独立传参时可传参数映射。普通 SQL 字符串支持以下项目级标记：
-
-- `#{expression}`：求值后作为 JDBC 绑定参数，支持集合展开。优先用于值条件，避免拼接造成 SQL 注入。
-- `?{condition, sql fragment}`：条件为真时保留后面的 SQL 片段，否则移除。条件应来自脚本上下文。
-- `${expression}`：求值后直接拼接进 SQL 文本，不是安全的参数绑定。绝不可将用户输入、请求参数或未校验的外部数据直接放入；表名、列名等不能绑定的位置须使用严格白名单映射。
-- SQL 动态节点支持项目解析器识别的 MyBatis 风格标签（如 `<if>`、`<where>`、`<set>`、`<trim>`、`<foreach>`）；按项目解析器语法编写，不要假定任意 MyBatis 功能都支持。
-
-示例：使用绑定参数读取一条记录，`id` 来自 API 参数定义。
-
-```javascript
-var userId = id;
-return db.selectOne("select id, name from users where id = #{userId}");
+```
+需求 → 设计契约 → 【写脚本】 → 落库 → 验证 → 迭代 → 维护
+                     ↑                    ↑              ↑
+                脚本知识            平台操作知识    平台操作知识
 ```
 
-使用事务时传入 MagicScript 回调；项目代码明确支持箭头回调形式：
+只有脚本没有落库，等于代码没提交；只有落库不懂脚本，就会写出查不到数据的接口。
 
-```javascript
-return db.transaction(() => {
-    db.update("update accounts set status = #{status} where id = #{id}");
-    return db.selectOne("select id, status from accounts where id = #{id}");
-});
+所有结论来自 `magic-api 2.2.2` + `magic-script 1.9.0` 的源码对照或实跑验证；标「实测」的都在 `verify/` 有可执行断言。
+
+## 先看生命周期
+
+| 阶段 | 做什么 | 命令 / 读 |
+|---|---|---|
+| 0 探活 | 版本、管理接口是否开、插件、资源树 | `magic_api_client.py tree` → [workbench](references/workbench-api.md) |
+| 1 设计契约 | 定输入/输出/失败码；类型、必填、默认值进 API 定义 | [context-and-result](references/context-and-result.md) |
+| 2 写脚本 | 实现 | [syntax](references/syntax.md)、[sql-and-db](references/sql-and-db.md)、[patterns](references/patterns.md) |
+| 3 落库 | 建分组、建接口、填参数与选项 | `magic_api_client.py api` |
+| 4 验证 | 调真实接口，先分流是脚本错还是落库错 | `magic_api_client.py run` |
+| 5 迭代 | 读当前实体 → 合并 → 写回 | `magic_api_client.py update` |
+| 6 维护 | 迁移、锁定、搜索、导出、删除 | `magic_api_client.py move/lock/search/delete` |
+
+没有实例可连时只做 1–2，交付完整脚本 + 部署前提，并写明「未在目标运行时验证」。
+
+## 三条硬约束
+
+1. **执行环境是 `magic-script`，不是 Node/浏览器。** 没有 `console`、`require`、`fetch`、`Promise`、`function(){}` 匿名函数，也没有 C 风格 `for(;;)`。
+2. **业务失败不靠 HTTP 状态码。** `ResponseModule` 没有 `setStatus`，`response.json()` 固定 `ResponseEntity.ok()`。失败用 `exit code, msg[, data]` 或 `assert 条件 : code, msg[, data]`。
+3. **类型、必填、默认值、正则校验写在 API 定义里。** 脚本里引用参数名不代表它已转换类型或一定存在。
+
+## 高频错误（全部实测踩过）
+
+| # | 错误写法 | 正确写法 | 实测症状 |
+|---|---|---|---|
+| 1 | `body.name` 读 query 参数 | 参数名直接是变量：`name` | `body` 只在请求体能解析出非 null 时才有 |
+| 2 | `db.selectInt("select count(1)...")` + 手拼 `limit` | `return db.page(sql)` | 自动取 `page`/`size`、自动 count、返回 `{total,list}` |
+| 3 | `import db;` | 不用 import | `autoImportModule` 默认 `"db"`；`request`/`response`/`http`/`env`/`log` 才需要 |
+| 4 | `body.page` 当分页参数 | 直接用 `page`、`size`（**不是 `pageSize`**） | `DefaultPageProvider` 按这两个名字取 |
+| 5 | `response.setStatus(400)` | `exit 400, '参数错误'` | 该方法不存在 |
+| 6 | `<choose>/<when>/<otherwise>` | `<if>` / `<elseif>` / `<else>` | 抛 `MagicAPIException: SQL解析错误` |
+| 7 | 前端值 `order by ${sortField}` | 列名+方向分开走白名单 | [patterns](references/patterns.md) 第 3 节 |
+| 8 | `id in (#{ids})`，ids 为空 | 包条件判空 + fail-closed | 实测输出 `in ()`，SQL 语法错误 |
+| 9 | 插入后 `select ... where 单号=...` 查主键 | `db.insert(sql, 'id')` 直接返回 | 白跑一次往返 |
+| 10 | `'%#{name}%'` | `concat('%', #{name}, '%')` | 引号内标记**不解析**，永远查不到 |
+| 11 | `pageSize` 当分页参数名 | `page` + `size` | 内部类 `Page` 默认就这两个 |
+| 12 | `price::decimal` | `price.asDecimal()` | `::decimal` 未注册，返回 `null` |
+| 13 | `[..].sort()` / `.reverse()` / `'x'.length` | `sort((a,b)=>a-b)` / `.reserve()` / `length()` | 无参报错、方法不存在、属性不存在 |
+| 14 | 落库 body 用表单类型 | `application/octet-stream` + ROT13(Base64(JSON)) | 返回 `code:-1, message:null` |
+| 15 | 参数类型写 `int` | `DataType` 枚举名 `Integer` | 落库 `code:-1` |
+
+## 平台操作要点
+
+工具：`scripts/magic_api_client.py`，零依赖。
+
+```bash
+export MAGIC_URL=http://host/magic/web      # 含 magic-api.web 前缀
+export MAGIC_TOKEN=...                      # 实例开了登录时
+python3 scripts/magic_api_client.py tree
 ```
 
-事务回调抛出异常时会回滚；正常结束时提交。把所有需要原子提交的数据库操作放在同一回调内。
+四条最容易绊住的：
 
-## 编写与检查流程
+- **落库 body 是 ROT13(Base64(JSON))**，且必须 `Content-Type: application/octet-stream`。用表单类型会被 Spring 提前消费成空串，症状是 `code:-1, message:null`。
+- **文件类型必须与分组类型一致**，否则 `ClassCastException`。
+- **URL = 分组 path 链 + 文件 path**。改分组 path 会让该分组下所有接口 URL 一次性全变。
+- **更新用「读当前实体再合并」**，别凭记忆重建整个实体——会丢参数定义和选项。
 
-1. 先确定输入、输出、必填/可选字段及错误行为；复用 API 参数和请求体定义的类型、必填校验。
-2. 先用 `db` 绑定参数执行数据库操作，再组织结果；避免把 SQL 值插入字符串，也避免无必要的全表查询。
-3. 使用平台变量和已注册模块；不要导入 JavaScript 包、访问 `process`/`window` 等宿主对象，除非目标应用明确提供了对应扩展。
-4. 确认所有分支都能返回预期结果，空查询、缺省参数和失败路径有明确处理；不要吞掉异常或伪造成功结果。
-5. 优先在 magic-api 编辑器中检查语法补全并运行调试请求。验证真实部署提供的模块和数据源，不以普通 JavaScript linter 的通过作为脚本正确性的依据。
-6. 如果无法连接目标运行时，说明哪些行为尚未验证，避免把静态检查描述成运行成功。
+完整流程（建/改/调试/迁移/锁/搜索/导出/删除）见 [workbench-api](references/workbench-api.md)。
 
-## 仓库依据
+## 路由表
 
-本规范对应本仓库 `pom.xml` 的 `magic-script.version`，`RequestHandler` 的上下文构造与脚本返回处理，`SQLModule` / `BoundSql` / `TextSqlNode` 的 SQL 行为，以及 `MagicModuleConfiguration` 和各模块类公开的默认接口。应用配置、插件版本和自定义 Bean 可能改变运行时能力；出现冲突时以目标部署的实际注册和编辑器提示为准。
+**写脚本时**
+
+| 任务涉及 | 读 |
+|---|---|
+| 语法边界、类型字面量、`::` 转换、`import`、循环、lambda、集合方法矩阵、null/越界 | [references/syntax.md](references/syntax.md) |
+| 上下文变量、模块导入、返回值包装、`exit`/`assert`/code 语义 | [references/context-and-result.md](references/context-and-result.md) |
+| SQL 标记、动态标签、`db` 方法、分页/缓存/多数据源/单表 API、事务、注入防护 | [references/sql-and-db.md](references/sql-and-db.md) |
+| 改改就能用的完整脚本（分页查询、事务下单、动态报表、出站 HTTP、跨脚本调用） | [references/patterns.md](references/patterns.md) |
+
+**操作平台时**
+
+| 任务涉及 | 读 |
+|---|---|
+| 建/改/删/迁移/锁定/搜索/导出、请求体加密、错误码、函数调用约定 | [references/workbench-api.md](references/workbench-api.md) |
+| 直接敲命令 | `python3 scripts/magic_api_client.py --help` |
+
+## 交付前自查
+
+脚本侧：参数名与 API 定义一致、无 `query` 假设 · 值条件全 `#{}` 且不写进引号 · 空集合 fail-closed · 分页用 `db.page` · 失败用 `exit`/`assert` 不伪造成功 · 金额不经过 `double` · 插件模块已确认注册 · 跨脚本只传位置参数。
+
+平台侧：落库用 octet-stream + ROT13 · 文件类型匹配分组类型 · 参数类型写 `DataType` 枚举名 · 更新走读-合并-写回 · 改 `path` 后已通知调用方 · 删分组前确认过子树 · 并发编辑用了锁。
+
+## 证据与复跑
+
+```bash
+bash verify/run.sh              # 语法与 SQL：50 条断言
+python3 verify/workbench_e2e.py # 平台协议：29 条，起真实实例
+python3 verify/client_e2e.py    # 客户端生命周期：28 条
+```
+
+换版本后重跑，就知道哪几条结论过期了。官方文档部分条目旧于实现，已知冲突列在 [context-and-result](references/context-and-result.md) 的「文档与实现冲突」；语法坑集中在 [syntax](references/syntax.md) 结尾。冲突时以目标部署实际运行结果为准。
