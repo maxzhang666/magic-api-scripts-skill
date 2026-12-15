@@ -2,6 +2,8 @@
 
 每个模板都是完整脚本。改它之前先确认顶部的假设仍成立。
 
+模板按 MySQL 语法写（`concat`、`limit` 由方言生成）。SQL Server 下按 [sql-and-db](sql-and-db.md)「读不加锁」给每个读的表引用加 `WITH (NOLOCK)`，第 2 节事务里的读除外。
+
 ---
 
 ## 1. 分页查询（可选筛选）
@@ -87,6 +89,7 @@ return db.transaction(() => {
 - `insert` 直接返回主键（第二个参数是主键列名，不写默认 `id`）。**不要**插入后再 `select ... where 业务单号 = ...` 查回来。
 - 回调里不要 `catch` 数据库异常；要记日志就 `log.error` 后 `throw`。
 - 写操作检查影响行数（`affected == 1`），不要“执行过就算成功”。
+- 事务里决定写入的读（这里读价格、查库存）**不加 `NOLOCK`**，即使是 SQL Server。脏读到别人未提交的数据再据此下单，就是错单。
 
 金额写法：`9.9M` 是 BigDecimal 字面量，**全程不让金额落到 `double`/`float`**。`goods.price.asDecimal()` 显式转成 BigDecimal（`::decimal` **不存在**，实测返回 `null`，会在乘法处炸「运算不支持 (Integer,null)」）。`BigDecimal * Integer` 实测得到 BigDecimal，不需要额外抬类型。结果以 `?` 绑定写入 `DECIMAL` 列，小数位由列定义处理；确需先舍入用 `totalAmount.setScale(2, 2)`（第二个参数是 `RoundingMode` 的序号，`2` = HALF_UP）。
 

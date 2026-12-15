@@ -1,27 +1,36 @@
 #!/usr/bin/env python3
 """magic-api 平台操作客户端（无第三方依赖）。
 
-一个文件的 CLI，覆盖接口生命周期的全部步骤：登录、建分组、建/改/删接口、
-读详情、迁移、锁定、搜索、调用、建数据源。
+两层：本模块是底层实现 + **只读 CLI**（login/config/tree/show/search）；
+写操作只能经 scripts/magic_api_guard.py 的批准流程，本模块的写函数未授权时抛 GateError。
 
-设计要点（按 magic-api 2.2.2 源码实现，已在真实实例上验证）：
-  - 管理接口前缀 = magic-api.web 配置值（下文 MAGIC_URL 包含它）
-  - 创建/更新文件的 body 是 ROT13(Base64(JSON))，且必须
-    Content-Type: application/octet-stream
-    （用表单类型时 Spring 会提前把 body 消费成参数，服务端读到空串）
-  - 文件类型必须与分组类型一致（api 存进 function 分组会 ClassCastException）
-  - 分组 path 是 URL 前缀的一部分；改分组 path 会让其下所有接口 URL 立即变化
+支持三个大版本（按 {web}/config.json 的 version 自动选择；1.x 与 2.x 读源码 + 实跑，3.x 读前端工作台源码 + 线上只读实测）：
+  3.x（按线上 3.0.1 工作台前端实现）
+    - 资源接口与 2.x 同形（/resource、/resource/file/{folder}/save、folder/save、delete、move、lock）
+    - 保存 body 是**明文 JSON**（`sendJson`），不加密；多一个 `?auto=0|1`
+    - delete / move / lock / unlock / search 即使前端发 JSON body，服务端仍按
+      request param 绑定，所以仍要发表单（发 JSON 时参数为 null，回 1007）
+    - 资源树多一棵 `json-config`
+  2.x（按 2.2.2 源码实现）
+    - 资源树 POST /resource；文件统一走 /resource/file/{folder}/save
+    - 保存 body 是 ROT13(Base64(JSON))，且必须 Content-Type: application/octet-stream
+      （用表单类型时 Spring 会提前把 body 消费成参数，服务端读到空串）
+    - 文件类型必须与分组类型一致（api 存进 function 分组会 ClassCastException）
+  1.x（按 1.7.5 源码实现）
+    - 分组 /group/*（type "1"=接口、"2"=函数），接口 /save、/get、/delete…，
+      函数 /function/*，数据源 /datasource/*；body 是明文 JSON
+    - 接口的 option 是 JSON 字符串，不是数组
+    - 服务端不校验文件与分组类型是否一致，也不拒绝冲突的分组更新（照样返回成功），
+      本客户端在这两处自己校验
+  共同点：分组 path 是 URL 前缀的一部分；改分组 path 会让其下所有接口 URL 立即变化
 
 用法示例：
-  export MAGIC_URL=http://host/magic/web
+  export MAGIC_URL=http://host/magic/web       # = 站点根 + context-path + magic-api.web
   export MAGIC_TOKEN=...                       # 实例开了登录时
+  python3 magic_api_client.py config           # 版本 + web + prefix
   python3 magic_api_client.py tree
-  python3 magic_api_client.py group --name demo --path /demo
-  python3 magic_api_client.py api --group /demo --name hello --path hello \
-        --script 'return 1;' --param id:int:required
-  python3 magic_api_client.py run --path /demo/hello --query page=1
-  python3 magic_api_client.py update --id <aid> --script 'return 2;'
-  python3 magic_api_client.py delete --id <aid>
+  python3 magic_api_client.py show --id <id> --script-only
+  # 写操作：python3 scripts/magic_api_guard.py --mode write ...（预览 -> --approve）
 """
 import argparse
 import base64
@@ -80,6 +89,83 @@ class MagicError(RuntimeError):
         self.raw = raw
 
 
+class GateError(RuntimeError):
+    """写操作没拿到授权。授权只能由 scripts/magic_api_guard.py 在执行前发放。"""
+
+
+# ---------- 门禁 ----------
+#
+# 本模块的写操作默认全部拒绝。授权只能来自 magic_api_guard.py 的批准流程：
+# guard 每次运行生成一个随机 nonce，先 arm() 再 grant(level, nonce)。
+# 没有 nonce 的 grant() 一律失败——「顺手调一下 grant 绕过门禁」不再是随手一行代码。
+#   1 = write    新建、修改、迁移
+#   2 = destroy  删除、锁定、解锁、调用已发布接口（会真的执行业务逻辑，不可撤销）
+#
+# 边界：这防的是误操作与条件反射式写入，不防蓄意伪造（同进程内没有隔离可言）。
+LEVELS = {"write": 1, "destroy": 2}
+_GRANTED = {"level": 0}
+_NONCE = {"value": None}
+
+
+def new_nonce():
+    """生成一次性授权码。只由 guard 调用。"""
+    import secrets
+    return secrets.token_hex(8)
+
+
+def arm(nonce):
+    """登记本轮授权码。之后只有 grant(level, 同一个 nonce) 能放行。"""
+    _NONCE["value"] = nonce
+    _GRANTED["level"] = 0
+
+
+def grant(level, nonce):
+    """由 magic_api_guard.py 在批准后调用。"""
+    if not _NONCE["value"] or nonce != _NONCE["value"]:
+        raise GateError("授权码无效：写操作只能由 scripts/magic_api_guard.py 在用户批准后执行")
+    _GRANTED["level"] = max(_GRANTED["level"], LEVELS[level])
+
+
+def revoke():
+    _GRANTED["level"] = 0
+    _NONCE["value"] = None
+
+
+def granted():
+    return _GRANTED["level"]
+
+
+def require(level):
+    if _GRANTED["level"] < LEVELS[level]:
+        raise GateError(
+            "该操作属于 %s 级，未获批准。必须经 scripts/magic_api_guard.py："
+            "先看它打印的变更预览，再把 --approve <摘要> 交回执行。" % level)
+
+
+# 分组白名单：设了就只允许在这些分组路径下写。由 guard 的 --allow-group 设置。
+_ALLOWED_GROUPS = {"paths": None}
+
+
+def allow_groups(paths):
+    _ALLOWED_GROUPS["paths"] = [p.rstrip("/") or "/" for p in paths] if paths else None
+
+
+def check_group_scope(group_id):
+    """写文件前校验目标分组在白名单内。group_id 可以是 "datasource:0" 这类伪 id。"""
+    allowed = _ALLOWED_GROUPS["paths"]
+    if not allowed:
+        return
+    if str(group_id).startswith("datasource:"):
+        raise GateError("分组白名单生效时不允许改数据源（%s）" % group_id)
+    path = None
+    for kind in (API_FOLDER, FN_FOLDER):
+        for full, node in groups(kind):
+            if node["id"] == group_id:
+                path = full
+    if path is None or not any(path == p or path.startswith(p + "/") for p in allowed):
+        raise GateError("分组 %s（%s）不在白名单 %s 内" % (group_id, path, allowed))
+
+
 def _request(path, data=None, ctype=None, method=None, raw=False):
     url = path if path.startswith("http") else WEB + path
     body = None
@@ -128,6 +214,55 @@ def form(path, **kw):
                 "application/x-www-form-urlencoded")
 
 
+def action(path, **kw):
+    """删除/迁移/锁定/搜索这类动作：三个版本都按表单（请求参数）绑定。
+
+    3.x 的工作台前端发 JSON body，但 3.0.1 服务端仍按 request param 绑定：
+    发 JSON 时参数为 null，delete/move/lock 一律回「找不到对应文件或分组」（线上实测）。
+    """
+    return form(path, **kw)
+
+
+def save_resource(folder, entity):
+    """写文件：3.x 明文 JSON，2.x 加密 octet-stream（1.x 不走这里）。"""
+    if is_v3():
+        return call("/resource/file/%s/save?auto=0" % folder, entity)
+    return call("/resource/file/%s/save" % folder, encrypt_entity(entity), "application/octet-stream")
+
+
+# ---------- 版本 ----------
+
+_CONFIG = {}
+V1_GROUP_TYPE = {API_FOLDER: "1", FN_FOLDER: "2"}
+
+
+def config():
+    """GET {web}/config.json：两个大版本都有，都不需要登录。按 WEB 缓存。"""
+    if WEB not in _CONFIG:
+        _CONFIG[WEB] = call("/config.json")
+    return _CONFIG[WEB]
+
+
+def major():
+    """1 / 2 / 3。3.0.1 是私有分支，Maven Central 上没有源码，协议按工作台前端对齐。"""
+    v = str(config().get("version") or "")
+    return int(v.split(".")[0]) if v[:1].isdigit() else 0
+
+
+def is_v1():
+    return major() == 1
+
+
+def is_v3():
+    return major() >= 3
+
+
+def _join(*parts):
+    """拼 URL 路径段：去掉多余的 /，结果以 / 开头。"""
+    segs = [p.strip("/") for p in parts if p and p.strip("/")]
+    return "/" + "/".join(segs)
+
+
 # ---------- 生命周期 ----------
 
 def login(username, secret):
@@ -142,8 +277,29 @@ def login(username, secret):
 
 
 def tree(kind=None):
+    if is_v1():
+        if kind is None:
+            return {k: _tree_v1(k) for k in (API_FOLDER, FN_FOLDER, DS_FOLDER)}
+        return _tree_v1(kind)
     data = call("/resource", b"", "application/json")
     return data if kind is None else data.get(kind)
+
+
+def _tree_v1(kind):
+    """1.x 没有资源树接口：用分组列表 + 文件列表拼出与 2.x 相同的 {node, children}。"""
+    root = {"node": {"id": "0", "name": kind}, "children": []}
+    if kind == DS_FOLDER:
+        root["children"] = [{"node": d, "children": []} for d in call("/datasource/list")]
+        return root
+    nodes = {"0": root}
+    group_list = call("/group/list?type=" + V1_GROUP_TYPE[kind])
+    for g in group_list:
+        nodes[g["id"]] = {"node": g, "children": []}
+    for g in group_list:
+        nodes.get(g.get("parentId"), root)["children"].append(nodes[g["id"]])
+    for f in call("/list" if kind == API_FOLDER else "/function/list"):
+        nodes.get(f.get("groupId"), root)["children"].append({"node": f, "children": []})
+    return root
 
 
 def flatten(node, depth=0, out=None):
@@ -155,31 +311,108 @@ def flatten(node, depth=0, out=None):
     return out
 
 
+def groups(kind):
+    """[(分组全路径, 分组节点)]。全路径 = 各级分组 path 拼接，即接口 URL 去掉 prefix 后的分组部分。"""
+    out = []
+
+    def walk(n, base):
+        for c in n.get("children") or []:
+            node = c["node"]
+            if "groupId" in node or "parentId" not in node:   # 文件节点
+                continue
+            full = _join(base, node.get("path"))
+            out.append((full, node))
+            walk(c, full)
+
+    t = tree(kind)
+    if t:
+        walk(t, "")
+    return out
+
+
 def find(id_or_path, kind=None):
-    """按分组 path（如 /demo）或 32 位 id 定位分组。"""
-    kinds = [kind] if kind else [API_FOLDER, FN_FOLDER]
-    for k in kinds:
-        for _, n in flatten(tree(k)):
-            if id_or_path in (n.get("path"), n.get("id")):
+    """按分组 id 或分组全路径（如 /demo、/demo/sub）定位分组。"""
+    want = _join(id_or_path)
+    for k in ([kind] if kind else [API_FOLDER, FN_FOLDER]):
+        for full, n in groups(k):
+            if n.get("id") == id_or_path or full == want:
                 return n["id"]
     raise MagicError(1007, "找不到分组 %s" % id_or_path)
 
 
-def save_group(kind, name, path=None, parent_id="0", gid=None):
-    body = {"name": name, "type": kind, "parentId": parent_id}
+def _group_node(kind, gid):
+    for _, n in groups(kind):
+        if n["id"] == gid:
+            return n
+    return None
+
+
+def _require_group(kind, gid):
+    """1.x 服务端不校验文件与分组类型是否一致，错放后接口会落进函数分组（反之亦然）。"""
+    if _group_node(kind, gid) is None:
+        raise MagicError(0, "分组 %s 不是 %s 分组" % (gid, kind))
+
+
+def save_group(kind, name, path=None, parent_id=None, gid=None):
+    """新建（不传 gid）或更新分组。更新时没传的 path / parent_id 保持原值。"""
+    require("write")
+    v1 = is_v1()
+    if not gid:
+        body = {"name": name, "type": V1_GROUP_TYPE[kind] if v1 else kind,
+                "parentId": parent_id or "0", "path": path or ""}
+        if v1:
+            return call("/group/create", dict(body, paths=[], options=[]))
+        return call("/resource/folder/save", body)
+    cur = _group_node(kind, gid)
+    if cur is None:
+        raise MagicError(1007, "找不到分组 %s" % gid)
+    # 更新是整体覆盖：从当前分组合并，否则 parentId 落回根、type/paths/options 丢失
+    body = dict(cur, name=name)
     if path is not None:
         body["path"] = path
-    if gid:
-        body["id"] = gid
-    return call("/resource/folder/save", body)
+    if parent_id is not None:
+        body["parentId"] = parent_id
+    if not v1:
+        # 3.x 前端发 folder/save 前会丢掉这几个树上的临时字段
+        for k in ("children", "opened", "folder"):
+            body.pop(k, None)
+        return call("/resource/folder/save", body)
+    call("/group/update", body)
+    # 1.x 名称/路径冲突时服务端跳过更新却仍返回成功，只能回读确认
+    after = _group_node(kind, gid) or {}
+    for key in ("name", "path", "parentId"):
+        if after.get(key) != body.get(key):
+            raise MagicError(-20, "分组更新未生效（名称或路径冲突）：%s 仍为 %r" % (key, after.get(key)))
+    return gid
+
+
+def _v1_kind(fid):
+    """1.x 的读/删/迁移/锁定按资源类型分接口，先判断 id 属于哪类。"""
+    for kind, path in ((API_FOLDER, "/list"), (FN_FOLDER, "/function/list"),
+                       (DS_FOLDER, "/datasource/list")):
+        if any(x.get("id") == fid for x in call(path)):
+            return kind
+    for kind in (API_FOLDER, FN_FOLDER):
+        if _group_node(kind, fid) is not None:
+            return "group:" + kind
+    raise MagicError(1007, "找不到资源 %s" % fid)
 
 
 def get_file(fid):
-    return call("/resource/file/" + fid)
+    if not is_v1():
+        return call("/resource/file/" + fid)
+    try:
+        return call("/get?id=" + urllib.parse.quote(fid))
+    except MagicError as e:
+        if e.code != 1001:          # 1001 = api not found，再按函数找
+            raise
+    return call("/function/get?id=" + urllib.parse.quote(fid))
 
 
 def save_api(group_id, name, path, script, method="GET", api_id=None, options=None,
              parameters=None, headers=None, paths=None, description="", request_body=None):
+    require("write")
+    check_group_scope(group_id)
     entity = {
         "id": api_id,
         "groupId": group_id,
@@ -194,10 +427,16 @@ def save_api(group_id, name, path, script, method="GET", api_id=None, options=No
         "description": description,
         "requestBody": request_body,
     }
-    return call("/resource/file/%s/save" % API_FOLDER, encrypt_entity(entity), "application/octet-stream")
+    if is_v1():
+        _require_group(API_FOLDER, group_id)
+        entity["option"] = json.dumps(entity.pop("options"), ensure_ascii=False)
+        return call("/save", entity)
+    return save_resource(API_FOLDER, entity)
 
 
 def save_function(group_id, name, path, script, parameters=None, fn_id=None, description=""):
+    require("write")
+    check_group_scope(group_id)
     entity = {
         "id": fn_id,
         "groupId": group_id,
@@ -205,19 +444,21 @@ def save_function(group_id, name, path, script, parameters=None, fn_id=None, des
         "path": path,
         "script": script,
         "parameters": parameters or [],
-        "options": [],
-        "headers": [],
-        "paths": [],
         "description": description,
     }
-    return call("/resource/file/%s/save" % FN_FOLDER, encrypt_entity(entity), "application/octet-stream")
+    if is_v1():
+        _require_group(FN_FOLDER, group_id)
+        return call("/function/save", entity)
+    entity.update(options=[], headers=[], paths=[])
+    return save_resource(FN_FOLDER, entity)
 
 
 def save_datasource(key, url, driver=None, username=None, secret=None, name=None,
                     max_rows=-1, ds_id=None):
+    require("write")
+    check_group_scope("datasource:0")
     entity = {
         "id": ds_id,
-        "groupId": "datasource:0",
         "name": name or key,
         "key": key,
         "url": url,
@@ -226,37 +467,73 @@ def save_datasource(key, url, driver=None, username=None, secret=None, name=None
         PW: secret,
         "maxRows": max_rows,
     }
-    return call("/resource/file/%s/save" % DS_FOLDER, encrypt_entity(entity), "application/octet-stream")
+    if is_v1():
+        return call("/datasource/save", entity)
+    entity["groupId"] = "datasource:0"
+    return save_resource(DS_FOLDER, entity)
 
 
 def update_from_current(fid, **changes):
     """读当前实体 -> 合并改动 -> 写回。更新接口的正规做法。"""
+    require("write")
     cur = get_file(fid)
     cur.update(changes)
-    folder = API_FOLDER if cur.get("method") is not None else FN_FOLDER
-    return call("/resource/file/%s/save" % folder, encrypt_entity(cur), "application/octet-stream")
+    is_api = cur.get("method") is not None
+    if is_v1():
+        cur.pop("optionMap", None)          # 只读的派生字段
+        if "options" in cur:
+            cur["option"] = json.dumps(cur.pop("options"), ensure_ascii=False)
+        return call("/save" if is_api else "/function/save", cur)
+    return save_resource(API_FOLDER if is_api else FN_FOLDER, cur)
 
 
 def delete(fid):
-    return form("/resource/delete", id=fid)
+    require("destroy")
+    if not is_v1():
+        return action("/resource/delete", id=fid)
+    kind = _v1_kind(fid)
+    if kind.startswith("group:"):
+        return form("/group/delete", groupId=fid)
+    return form({API_FOLDER: "/delete", FN_FOLDER: "/function/delete",
+                 DS_FOLDER: "/datasource/delete"}[kind], id=fid)
 
 
 def move(fid, group_id):
-    return form("/resource/move", src=fid, groupId=group_id)
+    require("write")
+    if not is_v1():
+        return action("/resource/move", src=fid, groupId=group_id)
+    kind = _v1_kind(fid)
+    if kind.startswith("group:"):
+        node = _group_node(kind[6:], fid)
+        return save_group(kind[6:], node["name"], parent_id=group_id, gid=fid) == fid
+    _require_group(kind, group_id)
+    return form("/api/move" if kind == API_FOLDER else "/function/move", id=fid, groupId=group_id)
 
 
 def lock(fid, unlock=False):
-    return form("/resource/unlock" if unlock else "/resource/lock", id=fid)
+    require("destroy")
+    name = "unlock" if unlock else "lock"
+    if not is_v1():
+        return action("/resource/" + name, id=fid)
+    return form(("/" if _v1_kind(fid) == API_FOLDER else "/function/") + name, id=fid)
 
 
 def search(keyword):
-    return form("/search", keyword=keyword)
+    return action("/search", keyword=keyword)
+
+
+def public_url(path):
+    """已发布接口的 URL = MAGIC_URL 去掉 web 段 + magic-api.prefix + 分组全路径 + 接口 path。"""
+    cfg = config()
+    web = (cfg.get("web") or "").rstrip("/")
+    base = WEB[:-len(web)] if web and WEB.endswith(web) else WEB
+    return base.rstrip("/") + _join(cfg.get("prefix") or "", path)
 
 
 def run_api(path, method="GET", query=None, body=None):
-    """调用已发布的接口（不是工作台接口）。"""
-    base = WEB[:-len("/magic/web")] if WEB.endswith("/magic/web") else WEB
-    url = base + path
+    """调用已发布的接口（不是工作台接口）。path 不含 prefix。"""
+    require("destroy")        # 会真的执行业务脚本：可能写库、调外部接口，不可撤销
+    url = public_url(path)
     if query:
         url += "?" + urllib.parse.urlencode(query)
     data = None
@@ -337,7 +614,8 @@ def print_tree(kind):
 # ---------- CLI ----------
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description="magic-api 平台操作客户端")
+    """只读 CLI。写操作全部在 scripts/magic_api_guard.py，本 CLI 不再提供写子命令。"""
+    p = argparse.ArgumentParser(description="magic-api 只读客户端（写操作请用 magic_api_guard.py）")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def add(name, help_):
@@ -347,87 +625,17 @@ def main(argv=None):
     lg.add_argument("username")
     lg.add_argument("--secret", required=True)
 
+    add("config", "看版本与 web/prefix")
+
     t = add("tree", "打印资源树")
     t.add_argument("kind", nargs="?", choices=[API_FOLDER, FN_FOLDER, DS_FOLDER])
-
-    g = add("group", "建/改分组")
-    g.add_argument("--kind", default=API_FOLDER, choices=[API_FOLDER, FN_FOLDER])
-    g.add_argument("--name", required=True)
-    g.add_argument("--path")
-    g.add_argument("--parent", default="0")
-    g.add_argument("--id")
-
-    a = add("api", "建/改接口")
-    a.add_argument("--group", required=True, help="分组 id 或 path")
-    a.add_argument("--name", required=True)
-    a.add_argument("--path", required=True)
-    a.add_argument("--script", help="脚本正文；长脚本用 --script-file")
-    a.add_argument("--script-file")
-    a.add_argument("--method", default="GET")
-    a.add_argument("--id")
-    a.add_argument("--param", action="append", default=[])
-    a.add_argument("--option", action="append", default=[])
-    a.add_argument("--description", default="")
-
-    f = add("fn", "建/改函数脚本")
-    f.add_argument("--group", required=True)
-    f.add_argument("--name", required=True)
-    f.add_argument("--path", required=True)
-    f.add_argument("--script", help="脚本正文；长脚本用 --script-file")
-    f.add_argument("--script-file")
-    f.add_argument("--id")
-    f.add_argument("--param", action="append", default=[])
-    f.add_argument("--description", default="")
-
-    u = add("update", "按 id 更新（读当前实体再合并）")
-    u.add_argument("--id", required=True)
-    u.add_argument("--script")
-    u.add_argument("--script-file")
-    u.add_argument("--name")
-    u.add_argument("--path")
-    u.add_argument("--method")
-    u.add_argument("--option", action="append", default=[])
-    u.add_argument("--param", action="append", default=[])
 
     s = add("show", "读详情")
     s.add_argument("--id", required=True)
     s.add_argument("--script-only", action="store_true")
 
-    d = add("delete", "删除文件或分组")
-    d.add_argument("--id", required=True)
-
-    m = add("move", "迁移文件到另一个分组")
-    m.add_argument("--id", required=True)
-    m.add_argument("--group", required=True)
-
-    k = add("lock", "锁定/解锁")
-    k.add_argument("--id", required=True)
-    k.add_argument("--unlock", action="store_true")
-
     sr = add("search", "全库搜索脚本内容")
     sr.add_argument("keyword")
-
-    r = add("run", "调用已发布接口")
-    r.add_argument("--path", required=True)
-    r.add_argument("--method", default="GET")
-    r.add_argument("--query", action="append", default=[])
-    r.add_argument("--body")
-
-    rf = add("run-script", "临时建接口执行一段脚本，跑完即删")
-    rf.add_argument("--group", required=True)
-    rf.add_argument("--script", help="脚本正文；长脚本用 --script-file")
-    rf.add_argument("--script-file")
-    rf.add_argument("--param", action="append", default=[])
-    rf.add_argument("--query", action="append", default=[])
-
-    ds = add("datasource", "建/改数据源")
-    ds.add_argument("--key", required=True)
-    ds.add_argument("--url", required=True)
-    ds.add_argument("--driver")
-    ds.add_argument("--username")
-    ds.add_argument("--secret")
-    ds.add_argument("--name")
-    ds.add_argument("--id")
 
     args = p.parse_args(argv)
 
@@ -435,80 +643,26 @@ def main(argv=None):
         if args.cmd == "login":
             print(login(args.username, args.secret))
             return 0
+        if args.cmd == "config":
+            cfg = config()
+            print(json.dumps({k: cfg.get(k) for k in ("version", "web", "prefix")},
+                             ensure_ascii=False))
+            return 0
         if args.cmd == "tree":
             print_tree(args.kind)
-            return 0
-        if args.cmd == "group":
-            print(save_group(args.kind, args.name, args.path, args.parent, args.id))
-            return 0
-        if args.cmd == "api":
-            print(save_api(find(args.group), args.name, args.path, read_script(args), args.method,
-                           args.id,
-                           [make_option(o) for o in args.option] or None,
-                           [parse_param(x) for x in args.param] or None,
-                           description=args.description))
-            return 0
-        if args.cmd == "fn":
-            print(save_function(find(args.group, FN_FOLDER), args.name, args.path, read_script(args),
-                                [parse_param(x) for x in args.param] or None, args.id,
-                                args.description))
-            return 0
-        if args.cmd == "update":
-            changes = {}
-            if args.script is not None or args.script_file:
-                changes["script"] = read_script(args)
-            for key in ("name", "path", "method"):
-                v = getattr(args, key)
-                if v is not None:
-                    changes[key] = v
-            if args.option:
-                changes["options"] = [make_option(o) for o in args.option]
-            if args.param:
-                changes["parameters"] = [parse_param(x) for x in args.param]
-            print(update_from_current(args.id, **changes))
             return 0
         if args.cmd == "show":
             detail = get_file(args.id)
             print(detail["script"] if args.script_only
                   else json.dumps(detail, ensure_ascii=False, indent=2))
             return 0
-        if args.cmd == "delete":
-            print(delete(args.id))
-            return 0
-        if args.cmd == "move":
-            print(move(args.id, find(args.group)))
-            return 0
-        if args.cmd == "lock":
-            print(lock(args.id, args.unlock))
-            return 0
         if args.cmd == "search":
             for hit in search(args.keyword):
                 print("%s:%s  %s" % (hit["id"], hit["line"], hit["text"]))
             return 0
-        if args.cmd == "run":
-            query = dict(q.split("=", 1) for q in args.query) if args.query else None
-            body = json.loads(args.body) if args.body else None
-            st, text = run_api(args.path, args.method, query, body)
-            print(text)
-            return 0 if st < 400 else 2
-        if args.cmd == "run-script":
-            gid = find(args.group)
-            name = "__probe_%d" % int(os.getpid())
-            fid = save_api(gid, name, name, read_script(args),
-                           parameters=[parse_param(x) for x in args.param] or None)
-            try:
-                group_node = [n for _, n in flatten(tree(API_FOLDER)) if n.get("id") == gid][0]
-                url = group_node["path"].rstrip("/") + "/" + name
-                query = dict(q.split("=", 1) for q in args.query) if args.query else None
-                st, text = run_api(url, "GET", query)
-                print(text)
-                return 0 if st < 400 else 2
-            finally:
-                delete(fid)
-        if args.cmd == "datasource":
-            print(save_datasource(args.key, args.url, args.driver, args.username,
-                                  args.secret, args.name, ds_id=args.id))
-            return 0
+    except GateError as e:
+        print("REFUSED %s" % e, file=sys.stderr)
+        return 4
     except MagicError as e:
         print("ERROR %s" % e, file=sys.stderr)
         return 1

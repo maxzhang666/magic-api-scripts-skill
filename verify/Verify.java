@@ -1,6 +1,8 @@
 import org.ssssssss.script.MagicScript;
 import org.ssssssss.script.MagicScriptContext;
 import org.ssssssss.magicapi.modules.db.mybatis.*;
+import org.ssssssss.magicapi.modules.db.BoundSql;
+import org.ssssssss.magicapi.modules.db.dialect.*;
 import java.util.*;
 
 /**
@@ -120,9 +122,44 @@ public class Verify {
         if (ok) pass++; else fail++;
         System.out.println((ok?"PASS ":"FAIL ") + "空集配 <if> 时不生成 in   got=[" + s3.replaceAll("\\s+"," ") + "]");
 
+        // ---- 读不加锁（NOLOCK）与 magic-api 改写 SQL 的交互 ----
+        Map<String,Object> nv = new HashMap<>(); nv.put("id", 1); nv.put("name", "w");
+        String joinSql = "select o.id from orders o with (nolock) join users u with (nolock) on u.id = o.user_id where o.id = #{id}";
+        String got1 = TextSqlNode.parseSql(joinSql, nv, new ArrayList<>());
+        chk("NOLOCK 经 #{} 解析原样保留", got1.equals(joinSql.replace("#{id}", "?")), got1);
+
+        String optSql = "select 1 from t with (nolock) where 1 = 1 ?{name != null, and exists (select 1 from u with (nolock) where u.n = #{name})}";
+        String got2 = TextSqlNode.parseSql(optSql, nv, new ArrayList<>());
+        chk("NOLOCK 在 ?{} 片段里保留", got2.equals("select 1 from t with (nolock) where 1 = 1 and exists (select 1 from u with (nolock) where u.n = ?)"), got2);
+
+        SqlNode xml = MybatisParser.parse("select o.id from orders o with (nolock) <where><if test='name != null'>and o.name = #{name}</if></where>");
+        String got3 = xml.getSql(nv).replaceAll("\\s+", " ").trim();
+        chk("NOLOCK 经 XML 标签路径保留", got3.equals("select o.id from orders o with (nolock) WHERE o.name = ?"), got3);
+
+        Dialect mssql = new SQLServer2005Dialect();
+        chk("标准 jdbc:sqlserver:// 命中 SQLServer2005Dialect", mssql.match("jdbc:sqlserver://h:1433;databaseName=x"), "match");
+        chk("标准 URL 不命中 SQLServerDialect(2012)", !new SQLServerDialect().match("jdbc:sqlserver://h:1433;databaseName=x"), "no-match");
+
+        String countSql = mssql.getCountSql("select id from t with (nolock) order by id desc");
+        chk("count 包装保留 NOLOCK 并剥掉 order by", countSql.contains("from t with (nolock)") && !countSql.toLowerCase().contains("order by"), countSql.replace("\n", "\\n"));
+
+        String pageSql = mssql.getPageSql("select id, name from t with (nolock) order by id", new BoundSql(null, "", new ArrayList<>(), null), 0, 10);
+        chk("SQLServer2005 分页改写保留 NOLOCK", pageSql.startsWith("WITH query AS (") && pageSql.contains("from t with (nolock)"), pageSql);
+
+        String caseCount = mssql.getCountSql("select id from t with (nolock) order by case when a = 1 then 0 else 1 end");
+        chk("order by 含 CASE 时 count 剥不掉 order by", caseCount.toLowerCase().contains("order by case"), caseCount.replace("\n", "\\n"));
+
+        String db2Page = new DB2Dialect().getPageSql("select id from t with ur", new BoundSql(null, "", new ArrayList<>(), null), 0, 10);
+        chk("DB2 分页把 WITH UR 包进子查询", db2Page.contains("with ur\n ) AS TMP_PAGE"), db2Page.replace("\n", "\\n"));
+
         System.out.println("\n==== PASS " + pass + "  FAIL " + fail + " ====");
         if (fail > 0) {
             System.exit(1);
         }
+    }
+
+    static void chk(String claim, boolean ok, String got) {
+        if (ok) pass++; else fail++;
+        System.out.println((ok ? "PASS " : "FAIL ") + claim + "   got=[" + got + "]");
     }
 }

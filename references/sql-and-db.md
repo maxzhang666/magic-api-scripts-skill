@@ -21,6 +21,85 @@
 
 `params` 是可选第二个参数（Map）。**传了它就只用它**：`BoundSql.init` 里 `bindParameters` 非空时 `varMap` 只来自它，脚本里的其它变量对 `#{}` 不可见。不传则用整个脚本变量表。
 
+## 读不加锁（数据规范）
+
+**规范：查询默认不加共享锁。** SQL Server 在每个表引用后写 `WITH (NOLOCK)`；其他数据库按下表的对应方式处理，库本身没有对应机制就不加。下面「不加的场景」列出的情况不加。
+
+### 先确定数据库类型
+
+按 JDBC URL 判断，和 magic-api 自己选方言（`Dialect.match`）的规则一致：
+
+| URL 含 | 数据库 | 读不加锁怎么写 |
+|---|---|---|
+| `:sqlserver:` | SQL Server | 每个表引用后写 `WITH (NOLOCK)` |
+| `:mysql:` / `:mariadb:` | MySQL / MariaDB（InnoDB） | **不用加**。普通 `select` 是一致性快照读，本来就不加共享锁 |
+| `:postgresql:` / `:greenplum:` / `:kingbase8:` | PostgreSQL 系 | **不用加**。多版本读，读写互不阻塞；也没有脏读级别（`READ UNCOMMITTED` 按 `READ COMMITTED` 执行） |
+| `:oracle:` | Oracle | **不用加**。多版本读，读写互不阻塞 |
+| `:db2:` | DB2 | 语句末尾加 `WITH UR`，但 `db.page`、`db.count` 不能加（见下文） |
+| `:dm:` | 达梦 | 不加（多版本读；未实测） |
+| `:clickhouse:` | ClickHouse | 不加（没有行锁） |
+| 其他（H2、SQLite 等） | — | 不加 |
+
+URL 从哪里拿：
+
+- **具名数据源**（`db.<key>`）：`magic_api_client.py tree datasource` 找到 id，再 `show --id <id>` 看 `url` 字段。
+- **默认数据源**（`db`）：工作台不返回它的 URL（实测资源树里「默认数据源」节点的 `url` 为 `null`）。先看项目配置里的 `spring.datasource.url`；拿不到就跑一次探测：
+
+```javascript
+import 'javax.sql.DataSource' as ds;   // 取 Spring 容器里的主数据源 bean
+var c = ds.getConnection();
+try {
+    return c.getMetaData().getURL();
+} finally {
+    c.close();                         // 必须归还连接
+}
+```
+
+```bash
+python3 scripts/magic_api_client.py run-script --group /某个api分组 --script-file probe.ms
+```
+
+实测返回 `jdbc:h2:mem:demo`，临时接口跑完即删。不要改走 `db.getJdbcTemplate()`：它标了 `@Transient`，脚本里调用会失败（实测 `code:-1`）。
+
+### SQL Server 写法
+
+```sql
+select o.id, o.amount, u.name
+from orders o with (nolock)
+join users u with (nolock) on u.id = o.user_id
+where o.status = #{status}
+  and exists (select 1 from refunds r with (nolock) where r.order_id = o.id)
+```
+
+- **每个表引用都要加**，包括每一张 JOIN 的表、子查询里的表、`EXISTS` 里的表。提示属于单个表，不作用于整条语句。
+- 写 `WITH (NOLOCK)`，不要省掉 `WITH` 只写 `(NOLOCK)`。省略写法已被微软标为弃用，多个提示并用时也必须带 `WITH`。
+- 有别名时提示跟在别名后面：`from orders o with (nolock)`。
+- 不要用 `SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED` 代替。magic-api 的数据源走连接池，连接会被复用；用 SQL 语句改的隔离级别，连接池感知不到，归还时不会复原，会留给下一个借到这条连接的请求。
+- 库若开了 `READ_COMMITTED_SNAPSHOT`，默认读本来就不会被写阻塞，NOLOCK 只剩脏读的代价。遇到这样的库，先和 DBA 确认是否仍按规范加。
+
+和 magic-api 改写 SQL 的交互（`verify/run.sh` 实测）：
+
+- `#{}`、`?{}` 片段、`<where>`/`<if>` 标签三条解析路径都原样保留 `with (nolock)`。
+- 标准 URL `jdbc:sqlserver://...` 命中的是 `SQLServer2005Dialect`，不是 `SQLServerDialect`（后者只认 URL 里含 `:sqlserver2012:`）。它把分页改写成 `WITH query AS (SELECT TOP 100 PERCENT ROW_NUMBER() OVER (...) ...)`，表提示留在里面。
+- `db.page` / `db.count` 生成的 count 语句是 `select count(1) from (原 SQL 去掉末尾 order by) count_`，表提示同样保留。
+- **坑**：`order by` 里有 `CASE ... END` 这类带空格的表达式时，去掉 `order by` 的正则匹配不上，`order by` 会留在派生表里，SQL Server 报 1033（派生表里不允许 ORDER BY，除非同时有 TOP/OFFSET）。这类查询用 `db.page(countSql, sql)` 自己给 count 语句。
+- `db.table(...)` 单表 API 自己拼 SQL，表名原样拼进 select/insert/update/delete，没有放表提示的位置。SQL Server 下需要 NOLOCK 的读，用原生 SQL 写，不要把提示塞进表名。
+
+### DB2 的 `WITH UR`
+
+`WITH UR` 只能放在整条语句末尾，不能出现在子查询里。`db.page` 的分页（`SELECT * FROM (... ) TMP_PAGE ...`）和 count（`select count(1) from (...) count_`）都会把 SQL 包进子查询，`WITH UR` 就会落在子查询里（实测改写结果）。所以 DB2 只在 `select`、`selectOne`、`selectValue`、`selectInt` 上加，分页和计数查询不加。未在真实 DB2 上执行过。
+
+### 不加的场景
+
+| 场景 | 原因 |
+|---|---|
+| `insert`/`update`/`delete`/`merge` 的目标表 | SQL Server 直接报 1065，目标表不允许 NOLOCK |
+| 事务里、结果用来决定写入的读：库存/余额校验、唯一性检查、幂等检查、取号 | 可能读到别的事务尚未提交、随后又回滚的数据，据此写入就错了。这类判断尽量写成带条件的 `update`（见 [patterns](patterns.md) 第 2 节） |
+| 对账、导出、财务汇总等要求结果精确的读 | NOLOCK 扫描遇到页拆分时可能重复读或漏读行 |
+| 需要显式加锁的读（`UPDLOCK`、`FOR UPDATE`） | 目的正相反 |
+
+普通的列表、详情、报表查询都属于「无必要不加锁」的范围，按规范加。
+
 ## 分页
 
 ```javascript
@@ -228,4 +307,5 @@ return db.call("call p_sum(#{a}, @{total, int})");
 - 写操作检查影响行数；多步写入共享 `db.transaction`。
 - 查询只取需要的列，没有 `select *`，大结果集有分页或上限。
 - 没有依赖 `sql-column-case` 的默认值去猜键名——需要驼峰时显式 `db.camel()`。
+- 读查询按「读不加锁」规范处理：SQL Server 每个表引用带 `WITH (NOLOCK)`，DB2 非分页查询带 `WITH UR`，其他库不加；写入目标表、决定写入的事务内读、要求精确的读不加。
 - 缓存只用在允许短暂不一致的数据上。

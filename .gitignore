@@ -29,6 +29,8 @@ dependency-reduced-pom.xml
 # 验证脚本的运行产物
 verify/*.log
 verify/cp.txt
+verify/.guard-test-audit.jsonl
+.guard-test-audit.jsonl
 
 # 本地 magic-api 实例数据与临时工程
 magic-api-data/

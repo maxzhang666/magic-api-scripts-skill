@@ -2,10 +2,13 @@
 """magic_api_client.py 的端到端回归：验证生命周期每一步都能真正跑通。
 
 起一个真实 magic-api 实例，然后用 CLI 的公开接口（不是内部函数）走完
-探活 -> 建分组 -> 建接口 -> 调用 -> 更新 -> 调用 -> 锁定/解锁 -> 迁移
+探活 -> 建分组 -> 建接口 -> 调用 -> 更新 -> 调用 -> 锁定/解锁 -> 迁移 -> 分组改路径
 -> 函数脚本 -> 搜索 -> 临时脚本 -> 数据源 -> 删除。
 
-用法：python3 verify/client_e2e.py
+web 和 prefix 故意不用默认值（/workbench、/p），覆盖已发布接口 URL 的拼接。
+
+用法：python3 verify/client_e2e.py                       # 2.x（默认 2.2.2）
+      MAGIC_API_VERSION=1.7.5 python3 verify/client_e2e.py # 1.x
 需要：java、maven（首次会拉依赖）、可联网。
 """
 import json
@@ -25,6 +28,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import magic_api_client as cli  # noqa: E402
 
 API_VERSION = os.environ.get("MAGIC_API_VERSION", "2.2.2")
+V1 = API_VERSION.startswith("1.")
 BOOT_VERSION = os.environ.get("SPRING_BOOT_VERSION", "2.7.18")
 
 PASS = 0
@@ -100,7 +104,7 @@ def main():
     port = free_port()
     with open(os.path.join(project, "src/main/resources/application.properties"), "w") as f:
         f.write("server.port=%d\nspring.sql.init.mode=always\n"
-                "magic-api.web=/magic/web\nmagic-api.resource.location=%s\n"
+                "magic-api.web=/workbench\nmagic-api.prefix=/p\nmagic-api.resource.location=%s\n"
                 "logging.level.root=warn\n" % (port, data))
 
     subprocess.run(["mvn", "-q", "-o", "dependency:build-classpath", "-Dmdep.outputFile=cp.txt"],
@@ -114,7 +118,12 @@ def main():
     proc = subprocess.Popen(["java", "-cp", full_cp, "w.App"], cwd=project,
                             stdout=log, stderr=subprocess.STDOUT)
 
-    cli.WEB = "http://127.0.0.1:%d/magic/web" % port
+    cli.WEB = "http://127.0.0.1:%d/workbench" % port
+    # 本脚本验证的是客户端本身，不是门禁；门禁由 verify/guard_test.py 单独覆盖。
+    # 这里显式授权，等价于「用户已批准对这些一次性实例的所有写操作」。
+    _n = cli.new_nonce()
+    cli.arm(_n)
+    cli.grant("destroy", _n)
 
     def wait_up():
         deadline = time.time() + 180
@@ -134,14 +143,28 @@ def main():
         # 0. 探活
         cfg = json.loads(urllib.request.urlopen(cli.WEB + "/config.json").read())
         check("config.json 版本", cfg["version"], API_VERSION)
-        # 全新实例只有 datasource 树——api/function 要在建过分组后才出现
-        check("全新实例只有 datasource", list(cli.tree()), ["datasource"])
+        # 2.x：全新实例只有 datasource 树——api/function 要在建过分组后才出现
+        # 1.x：没有资源树接口，客户端用列表拼出三棵树
+        check("全新实例的资源树", sorted(cli.tree()),
+              ["api", "datasource", "function"] if V1 else ["datasource"])
 
         # 1. 建分组
         gid = cli.save_group("api", "demo", "/demo")
         check("建分组返回 id", len(gid), 32)
         check("建分组后树里出现 api", "api" in cli.tree(), True)
         check("能按 path 找到分组", cli.find("/demo"), gid)
+
+        # 1.5 探测默认数据源的 JDBC URL（工作台树里默认数据源不带 url）
+        default_ds = [n for _, n in cli.flatten(cli.tree("datasource"))
+                      if n.get("name") == "默认数据源" or n.get("key") == ""]
+        check("树里的默认数据源不带 url", [n.get("url") for n in default_ds], [None])
+        probe = cli.save_api(gid, "__dbprobe", "__dbprobe",
+                             "import 'javax.sql.DataSource' as ds;\n"
+                             "var c = ds.getConnection();\n"
+                             "try {\n    return c.getMetaData().getURL();\n} finally {\n    c.close();\n}")
+        check("Bean 导入探测默认数据源 URL",
+              json.loads(cli.run_api("/demo/__dbprobe")[1])["data"], "jdbc:h2:mem:demo")
+        cli.delete(probe)
 
         # 2. 建接口（带参数定义）
         aid = cli.save_api(gid, "hello", "hello", "return id;",
@@ -169,7 +192,7 @@ def main():
             cli.update_from_current(aid, script="return 1;")
         except cli.MagicError as e:
             err = e.code
-        check("锁定后写入被拒", err, 1008)
+        check("锁定后写入被拒", err, 0 if V1 else 1008)
         check("锁定期间接口仍可调用",
               json.loads(cli.run_api("/demo/hello", query={"id": 1})[1])["data"], 2)
         cli.lock(aid, unlock=True)
@@ -183,6 +206,28 @@ def main():
         check("迁移后旧 URL 404", cli.run_api("/demo/hello")[0], 404)
         check("迁移后新 URL 生效",
               json.loads(cli.run_api("/other/hello", query={"id": 2})[1])["data"], 6)
+        check("已发布 URL 带 prefix", cli.public_url("/other/hello"),
+              cli.WEB[:-len("/workbench")] + "/p/other/hello")
+
+        # 6.5 子分组：按全路径定位、改 path 后 URL 跟着变、冲突的更新要报错
+        sub = cli.save_group("api", "sub", "s1", parent_id=gid2)
+        check("按全路径找到子分组", cli.find("/other/s1"), sub)
+        cli.save_api(sub, "t", "t", "return 't';")
+        check("子分组接口 URL", json.loads(cli.run_api("/other/s1/t")[1])["data"], "t")
+        cli.save_group("api", "sub", "s2", gid=sub)
+        check("改子分组 path 后旧 URL 404", cli.run_api("/other/s1/t")[0], 404)
+        check("改子分组 path 后新 URL 生效", json.loads(cli.run_api("/other/s2/t")[1])["data"], "t")
+        check("改 path 没动父分组", cli.find("/other/s2"), sub)
+        sib = cli.save_group("api", "sib", "s3", parent_id=gid2)
+        try:
+            cli.save_group("api", "sib", "s2", gid=sub)   # 与兄弟分组同名
+            check("与兄弟同名的分组更新被拒", "no error", "error")
+        except cli.MagicError:
+            check("与兄弟同名的分组更新被拒", True, True)
+        check("被拒后分组名没变", [n["name"] for _, n in cli.groups("api") if n["id"] == sub], ["sub"])
+        cli.delete(sib)
+        cli.delete(sub)
+        check("删子分组连带删接口", cli.run_api("/other/s2/t")[0], 404)
 
         # 7. 函数脚本
         fgid = cli.save_group("function", "fn", "/fn")
@@ -219,16 +264,21 @@ def main():
         # 11. 错误路径
         try:
             cli.save_api(fgid, "bad", "bad", "return 1;")
-            check("api 进 function 分组应失败", "no error", "ClassCast")
+            check("api 进 function 分组应失败", "no error", "error")
         except cli.MagicError as e:
-            check("api 进 function 分组应失败", "FunctionInfo" in (e.message or ""), True)
+            # 2.x 服务端 ClassCastException；1.x 服务端不校验，由客户端拦下
+            check("api 进 function 分组应失败",
+                  "不是 api 分组" in e.message if V1 else "FunctionInfo" in (e.message or ""), True)
+        if V1:
+            check("误放检查后函数分组里没有接口",
+                  [n for _, n in cli.flatten(cli.tree("function")) if n.get("name") == "bad"], [])
 
         dup = None
         try:
             cli.save_api(gid2, "hello", "hello", "return 1;")
         except cli.MagicError as e:
             dup = e.code
-        check("路径冲突返回 1009", dup, 1009)
+        check("路径冲突被拒", dup, 0 if V1 else 1009)
 
         # 12. 删除
         cli.delete(aid)
