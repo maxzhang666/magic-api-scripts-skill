@@ -2,7 +2,7 @@
 
 magic-api 的管理界面背后是一组 REST 接口，可以直接用 HTTP 调用：建分组、建/改/删接口、建函数脚本、锁、迁移、搜索。自动化创建和更新 API 时走这条路，不必手工点界面。
 
-**优先用 `scripts/magic_api_guard.py`，不要手搓加密和 URL。** 它把本文所有步骤封装成了命令，按实例版本自动切换 1.x / 2.x / 3.x 协议，并且**写操作必须先出预览、拿摘要、经用户批准**才执行（底层是 `magic_api_client.py`，那个的写函数没有一次性授权码就直接拒绝）。线上操作务必加 `--allow-group` 限定写入范围，`run`（调用已发布接口）属于 destroy 级：
+**优先用 `scripts/magic_api_guard.py`，不要手搓加密和 URL。** 它把本文所有步骤封装成了命令，按实例版本自动切换 1.x / 2.x / 3.x 协议，并且**写操作必须先出预览、拿摘要、经用户批准**才执行（底层是 `magic_api_client.py`，那个的写函数没有一次性授权码就直接拒绝）。对共享实例务必加 `--allow-group` 限定写入范围，`run`（调用已发布接口）属于 destroy 级：
 
 ```bash
 export MAGIC_URL=http://host/magic/web      # 必填 = 站点根 + context-path + magic-api.web
@@ -19,7 +19,7 @@ python3 scripts/magic_api_guard.py --mode write group --name demo --path /demo
 | 版本 | 读 |
 |---|---|
 | 1.x（如 1.7.5） | [workbench-api-1x.md](workbench-api-1x.md) |
-| 3.x（如 3.0.1，2.2.2 二开） | [workbench-api-3x.md](workbench-api-3x.md) |
+| 3.x（如 3.0.1） | [workbench-api-3x.md](workbench-api-3x.md) |
 
 ## 先认版本：1.x、2.x、3.x 是三套工作台接口
 
@@ -270,8 +270,8 @@ post("/resource/delete", urllib.parse.urlencode({"id": aid}), "application/x-www
 - `POST /push` 与 `receivePush`：集群同步，需要两端都配 `magic-api.secret-key` 与目标地址，签名算法是 `SignUtils.sign(timestamp, secretKey, mode, bytes)`。
 - `POST /download` 的 `resources` 参数：`[]` 表示全部；只导部分资源时传 `SelectedResource` 列表。
 - `/backup/*`：需要 `magic-api.backup.enable=true` 且配置备份实现，否则统一返回 `code 1034`。
-- 2.x 的数据库模式资源存储（`magic-api.resource.type=database`）：行为应与文件模式一致，未实测。1.x 的数据库模式在线上实例上用过，上面的 1.x 结论都成立。
-- 1.x 的 `/datasource/save`：按源码实现，线上没建过数据源（避免改动生产配置）。
+- 2.x 的数据库模式资源存储（`magic-api.resource.type=database`）：行为应与文件模式一致，未实测。1.x 的数据库模式可用，上面的 1.x 结论都成立。
+- 1.x 的 `/datasource/save`：按源码实现，未建过数据源（避免改动共享实例的配置）。
 
 ## 与界面行为等价性
 

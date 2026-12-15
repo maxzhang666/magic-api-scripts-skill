@@ -4,8 +4,8 @@
 两层：本模块是底层实现 + **只读 CLI**（login/config/tree/show/search）；
 写操作只能经 scripts/magic_api_guard.py 的批准流程，本模块的写函数未授权时抛 GateError。
 
-支持三个大版本（按 {web}/config.json 的 version 自动选择；1.x 与 2.x 读源码 + 实跑，3.x 读前端工作台源码 + 线上只读实测）：
-  3.x（按线上 3.0.1 工作台前端实现）
+支持三个大版本（按 {web}/config.json 的 version 自动选择；1.x 与 2.x 依据源码与实跑，3.x 依据工作台前端的实际调用）：
+  3.x（按工作台前端实现）
     - 资源接口与 2.x 同形（/resource、/resource/file/{folder}/save、folder/save、delete、move、lock）
     - 保存 body 是**明文 JSON**（`sendJson`），不加密；多一个 `?auto=0|1`
     - delete / move / lock / unlock / search 即使前端发 JSON body，服务端仍按
@@ -218,7 +218,7 @@ def action(path, **kw):
     """删除/迁移/锁定/搜索这类动作：三个版本都按表单（请求参数）绑定。
 
     3.x 的工作台前端发 JSON body，但 3.0.1 服务端仍按 request param 绑定：
-    发 JSON 时参数为 null，delete/move/lock 一律回「找不到对应文件或分组」（线上实测）。
+    发 JSON 时参数为 null，delete/move/lock 一律回「找不到对应文件或分组」。
     """
     return form(path, **kw)
 
@@ -244,7 +244,7 @@ def config():
 
 
 def major():
-    """1 / 2 / 3。3.0.1 是私有分支，Maven Central 上没有源码，协议按工作台前端对齐。"""
+    """1 / 2 / 3。3.x 没有公开源码，协议按工作台前端对齐。"""
     v = str(config().get("version") or "")
     return int(v.split(".")[0]) if v[:1].isdigit() else 0
 

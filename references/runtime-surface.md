@@ -25,7 +25,7 @@ python3 scripts/magic_api_guard.py classes file       # 打印某个模块的方
 
 ## 自定义模块长什么样（示意的形状，不是某个部署的清单）
 
-插件或二开会往 `classes` 里加模块。典型的三类:
+插件或定制会往 `classes` 里加模块。典型的三类:
 
 | 形状 | 例子 | 用法 |
 |---|---|---|

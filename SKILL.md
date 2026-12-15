@@ -15,7 +15,7 @@ description: Use when writing, reviewing, debugging or explaining magic-api API/
 
 只有脚本没有落库，等于代码没提交；只有落库不懂脚本，就会写出查不到数据的接口。
 
-脚本侧结论来自 `magic-api 2.2.2` + `magic-script 1.9.0` 的源码对照或实跑验证；标「实测」的都在 `verify/` 有可执行断言。平台操作覆盖 1.x（1.7.5）、2.x、3.x（3.0.1）三套工作台接口。3.0.1 是 2.2.2 的二开，脚本语义同 2.2.2，脚本结论直接适用。1.x 带的是 `magic-script 1.6.x`，用 [兼容性探针](references/compat-probe.md) 让目标部署自己证明（已在 1.7.5 上跑过：14/14 与 1.9.0 一致）。
+脚本侧结论来自 `magic-api 2.2.2` + `magic-script 1.9.0` 的源码对照或实跑验证；标「实测」的都在 `verify/` 有可执行断言。平台操作覆盖 1.x、2.x、3.x 三套工作台接口，按 `config.json` 自动切换。3.x 的脚本运行时与 2.x 同源，脚本结论按 2.2.2 对待；1.x 带的是 `magic-script 1.6.x`，用 [兼容性探针](references/compat-probe.md) 让目标部署自己证明。
 
 ## 先看生命周期
 
@@ -28,7 +28,7 @@ description: Use when writing, reviewing, debugging or explaining magic-api API/
 | 4 验证 | 调真实接口，先分流是脚本错还是落库错 | `magic_api_guard.py --mode destroy run`（会执行业务逻辑，先确认参数） |
 | 5 迭代 | 读当前实体 → 合并 → 写回 | `magic_api_guard.py --mode write update` |
 | 6 维护 | 迁移、锁定、搜索、导出、删除 | `magic_api_guard.py search/move/lock/delete`（删/锁要 `--mode destroy`） |
-| 7 换部署 | 语法与平台能力自证 | `magic_api_guard.py --mode destroy probe --group /沙箱` → [compat-probe](references/compat-probe.md) |
+| 7 换部署 | 语法与平台能力自证 | `magic_api_guard.py --mode destroy probe --group /测试分组` → [compat-probe](references/compat-probe.md) |
 
 没有实例可连时只做 1–2，交付完整脚本 + 部署前提，并写明「未在目标运行时验证」。
 
@@ -58,10 +58,8 @@ description: Use when writing, reviewing, debugging or explaining magic-api API/
 | 13 | `[..].sort()` / `.reverse()` / `'x'.length` | `sort((a,b)=>a-b)` / `.reserve()` / `length()` | 无参报错、方法不存在、属性不存在 |
 | 14 | 落库 body 用表单类型 | `application/octet-stream` + ROT13(Base64(JSON)) | 返回 `code:-1, message:null` |
 | 15 | 参数类型写 `int` | `DataType` 枚举名 `Integer` | 落库 `code:-1` |
-| 16 | 手写 `count(*)` + `limit #{size} offset #{offset}` | `db.page(sql)` | 绕开方言：SQL Server 要 `OFFSET…FETCH`、Oracle 要 `ROWNUM`，写死 `limit` 换库就废（基线测试里 agent 就是这么写的） |
-| 17 | 自造平台没有的函数/类：`redisLock(...)`、`StringUtil.random(...)`、`new BigDecimal(...)`、`RoundingMode.HALF_UP` | 先跑 `guard classes` 看真实模块；金额 `price.asDecimal()` + `setScale(2, 2)`；订单号 `uuid()` | 基线测试里这三类全部踩中，脚本保存成功但一调用就报错 |
-
-后两条来自 [基线测试](verify/baseline.md)：那是**没装 skill 的 agent** 实际写出来的东西。
+| 16 | 手写 `count(*)` + `limit #{size} offset #{offset}` | `db.page(sql)` | 绕开方言：SQL Server 要 `OFFSET…FETCH`、Oracle 要 `ROWNUM`，写死 `limit` 换库就废 |
+| 17 | 自造平台没有的函数/类：`redisLock(...)`、`StringUtil.random(...)`、`new BigDecimal(...)`、`RoundingMode.HALF_UP` | 先跑 `guard classes` 看真实模块；金额 `price.asDecimal()` + `setScale(2, 2)`；订单号 `uuid()` | 保存能过、一调用就报错 |
 
 ## 平台操作要点
 
@@ -96,7 +94,7 @@ python3 scripts/magic_api_guard.py --mode write update --id <id> --script-file n
 
 调用已发布接口放在 `destroy` 级：它会真的执行脚本——写库、扣库存、调外部接口，不可撤销，和删除同级。
 
-- **`--allow-group /sandbox`**：给写操作加分组白名单。设了它就只能在列出的分组路径（含子路径）下写，数据源一律拒绝。线上操作务必带上，这是防止「顺手改到别的分组」的机制。
+- **`--allow-group /sandbox`**：给写操作加分组白名单。设了它就只能在列出的分组路径（含子路径）下写，数据源一律拒绝。对共享实例务必带上，这是防止「顺手改到别的分组」的机制。
 - 授权码：guard 每次运行生成一次性 nonce，先 `arm()` 再 `grant(level, nonce)`。**没有 nonce 的 `grant()` 直接失败**，所以「自己 import 客户端绕一下」不再是随手一行代码。
 - 摘要 = 本轮计划（操作 + 目标 + 载荷）的 sha256 前 12 位。**计划一变摘要就变**，改了参数必须重新预览、重新批准。
 - `--mode` 默认 `ro`：连批准也不放行。
@@ -112,7 +110,7 @@ python3 scripts/magic_api_guard.py --mode write update --id <id> --script-file n
 - **更新用「读当前实体再合并」**，接口和分组都是整体覆盖，凭记忆重建会丢参数定义、选项，分组还会被移到根。1.x 分组冲突时服务端不更新却返回成功，要回读确认。
 - **动作类接口发参数、别发 JSON**：3.0.1 的前端对 delete/move/lock 发 JSON body，服务端却按 request param 绑定，发 JSON 一律回 `1007`。文件保存才发 JSON。
 - **权限按实例配置，不按版本。** 有的账号能建能改能锁、却不能删也不能解锁（`-10`）。**动手前拿一次性分组试删**；确认不了就别锁——锁了自己解不开。建的东西删不掉时改成 `exit 0, '…待清理'` 交给管理员。
-- **只在自己建的沙箱里做实测。** 用户没明确放行的分组，一个写操作都不要做；「建个文件夹」不等于「可以建接口/迁移/锁定」。
+- **写操作只在自己的测试分组里做。** 用户没明确放行的分组，一个写操作都不要做；「建个文件夹」不等于「可以建接口/迁移/锁定」。
 
 完整流程（建/改/调试/迁移/锁/搜索/导出/删除）见 [workbench-api](references/workbench-api.md)；1.x 与 3.x 的差异各在 [workbench-api-1x](references/workbench-api-1x.md)、[workbench-api-3x](references/workbench-api-3x.md)，只在对应版本时打开。
 
@@ -141,7 +139,7 @@ python3 scripts/magic_api_guard.py --mode write update --id <id> --script-file n
 
 脚本侧：参数名与 API 定义一致、无 `query` 假设 · 值条件全 `#{}` 且不写进引号 · 空集合 fail-closed · 分页用 `db.page` · 读查询按库类型处理 NOLOCK，例外场景不加 · 失败用 `exit`/`assert` 不伪造成功 · 金额不经过 `double` · 插件模块已确认注册 · 跨脚本只传位置参数。
 
-平台侧：先看 `config.json` 的版本和 `web`/`prefix` · 2.x 落库用 octet-stream + ROT13 · 文件类型匹配分组类型 · 参数类型写 `DataType` 枚举名 · 接口和分组更新都走读-合并-写回 · 改 `path` 后已通知调用方 · 删分组前确认过子树 · 并发编辑用了锁 · 线上临时资源已删除或已失效并标记。
+平台侧：先看 `config.json` 的版本和 `web`/`prefix` · 2.x 落库用 octet-stream + ROT13 · 文件类型匹配分组类型 · 参数类型写 `DataType` 枚举名 · 接口和分组更新都走读-合并-写回 · 改 `path` 后已通知调用方 · 删分组前确认过子树 · 并发编辑用了锁 · 临时资源已删除或已失效并标记。
 
 ## 证据与复跑
 

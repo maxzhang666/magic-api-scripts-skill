@@ -117,7 +117,7 @@ check("只读仍可用", json.dumps(cli.tree("api"))[:1], "{")
 
 install()
 try:
-    cli.grant("destroy", "反正我猜一个")
+    cli.grant("destroy", "not-the-nonce")
     check("没有 arm 时 grant 应失败", "no error", "GateError")
 except cli.GateError:
     check("没有 arm 时 grant 应失败", True, True)

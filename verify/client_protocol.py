@@ -4,8 +4,7 @@
 只替换 HTTP 层，断言每个命令在 1.x / 2.x / 3.x 下发出的请求形状：
 路径、Content-Type、body 是否加密、表单还是 JSON。
 
-为什么要这个：3.0.1 是私有分支，Maven Central 上没有 jar，起不了本地实例；
-生产实例又不允许实写。3.x 的写请求形状只能靠这里锁住。
+为什么要这个：3.x 没有公开 jar，起不了本地实例；而写请求形状又必须固定下来。
 
 用法：python3 verify/client_protocol.py
 """
@@ -106,7 +105,7 @@ check("3.x 保存函数是 JSON", e["ctype"], "application/json")
 
 # ---------- 3.x：动作类接口仍用表单参数 ----------
 # 3.0.1 的前端发 JSON body，但服务端按 request param 绑定：发 JSON 时参数为 null，
-# 线上实测 delete/move 回 1007「找不到对应文件或分组」。所以这里锁住「必须发表单」。
+# 实测 delete/move 会回 1007「找不到对应文件或分组」。所以这里锁住「必须发表单」。
 
 install("3.0.1")
 cli.delete("id1")

@@ -25,7 +25,7 @@ Plus one tool:
 
 ## 依据
 
-- 版本：脚本侧 magic-api `2.2.2`，magic-script `1.9.0`；平台操作另覆盖 magic-api `1.7.5`（本地实例 + 线上实例）和 `3.0.1`（线上实例，私有分支无源码，协议按工作台前端对齐）。
+- 版本：脚本侧 magic-api `2.2.2`，magic-script `1.9.0`；平台操作另覆盖 magic-api `1.7.5` 与 `3.0.1` 两套工作台接口（`3.x` 无公开源码，协议按工作台前端的实际调用对齐）。
 - 源码：`RequestHandler`、`ResultProvider`、`SQLModule`、`BoundSql`、`TextSqlNode`、`MybatisParser`、`NamedTable`、`Where`、`MagicModuleConfiguration`、`MagicAPIAutoConfiguration`、`MagicAPIProperties`；magic-script 的 `Parser`、`Tokenizer`、`ClassConverter`、`BooleanLiteral`、`OperatorHandle`、`JavaReflection`、`StreamExtension`、`ObjectConvertExtension`。
 - 实测：`verify/` 下的回归脚本直接跑两个 jar，覆盖文档里所有标「实测」的结论。
 
@@ -44,7 +44,5 @@ MAGIC_API_VERSION=1.7.5 python3 verify/client_e2e.py   # 同一流程跑 1.x：4
 - `workbench_e2e.py` 用 Maven 临时建一个 Spring Boot 工程，起真实 magic-api 实例，通过裸 HTTP 走完建分组 → 建接口 → 调用 → 改 → 锁定 → 迁移 → 函数脚本 → 搜索 → 删除 → 多数据源。
 - `client_protocol.py` 不起实例，把 HTTP 层换成记录器，断言每个命令在 1.x / 2.x / 3.x 下发出的路径、Content-Type 和 body 形状（3.0.1 没有可起的 jar，写请求只能这样锁住）。
 - `client_e2e.py` 起真实实例（`web`、`prefix` 用非默认值），走 `magic_api_client.py` 的公开接口，验证工具本身的行为。
-
-`verify/baseline.md` 记录基线测试：三个隔离 agent 在没有 skill 的情况下写同一批任务，实际踩了哪些坑，以及由此新增的条目（高频错误表 16、17）。
 
 有 FAIL 时退出码为 1。换版本后重跑，就知道文档哪几条过期了。

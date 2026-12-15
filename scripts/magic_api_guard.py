@@ -547,7 +547,7 @@ def main(argv=None):
     r.add_argument("--body")
 
     pr = add("probe", "兼容性探针：逐条语法自检（建->调->删临时接口）")
-    pr.add_argument("--group", required=True, help="临时接口建在哪个分组（建议自己的沙箱）")
+    pr.add_argument("--group", required=True, help="临时接口建在哪个分组（建议自己的测试分组）")
 
     args = p.parse_args(argv)
     try:

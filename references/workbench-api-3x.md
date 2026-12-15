@@ -1,12 +1,8 @@
-# 3.x 工作台接口（3.0.1，2.2.2 二开）
+# 3.x 工作台接口（3.0.1）
 
 返回 [workbench-api.md](workbench-api.md)（2.x 与三版共有部分）。
 
-3.0.1 是**私有分支**（内部说是最新的 2.x 二次开发），Maven Central 上最高只有 2.2.2，拿不到它的源码或 jar。依据三处：
-
-1. 3.x 工作台前端（`{web}/assets/index.*.js`）实际发出的请求——它是最权威的客户端。
-2. 只读接口实测：`config.json`、`/resource`、`/resource/file/{id}`、`/options`、`/plugins`、`/backup*`、`/classes`、`/todo`。
-3. 在一次性分组里做过的写实测：建分组、建接口、调用、更新、迁移、锁定。
+3.x 没有公开源码（Maven Central 最高只有 2.2.2），拿不到 jar。本节依据两处：工作台前端（`{web}/assets/index.*.js`）实际发出的请求，以及只读接口与一次性分组里的写操作验证。
 
 ## 和 2.x 的差别
 
@@ -96,6 +92,6 @@ GET  /backups?timestamp=
 - **保存走 `?auto=0`**：`auto=1` 是编辑器自动保存语义；程序化保存统一发 `0`。
 - **`/options` 比 2.x 多 `disabled_validate_request_body`**：每个部署的选项集合都可能不同，以 `GET /options` 为准。
 - **`require_login` 不产生访问控制**：接口级、分组级都设成 `true` 时匿名照样能调。实例没开强制登录（`requireLogin()` 为 false）时这个选项只是标记；要真的挡住得用 `permission` / `role` 或网关。
-- **权限按实例配置，不按版本**：同一个 3.x 可以有只读账号、能建不能删的账号、全权限账号。**先探权限再动手**：拿一个一次性分组试建、试删，再决定要不要在线上写。
+- **权限按实例配置，不按版本**：同一个 3.x 可以有只读账号、能建不能删的账号、全权限账号。**先探权限再动手**：拿一个一次性分组试建、试删，再决定要不要写。
 
 `config.json` 里的 `web`、`prefix`、`autoImportModule`、`sqlColumnCase`、`throwException`、`responseCodeConfig` 逐部署不同，全部以目标实例返回值为准，不要照抄本文的示例值。
