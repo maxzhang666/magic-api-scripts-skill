@@ -1,12 +1,12 @@
 # 1.x 工作台接口（1.7.5 实测）
 
-返回 [workbench-api.md](workbench-api.md)（2.x 与三版共有部分）。
+返回 [workbench-api.md](workbench-api.md)（2.2.2 与共有部分）。
 
-在 magic-api 1.7.5 实例（magic-script 1.6.4，Java 8，资源存数据库）上实测。登录、`Magic-Token` 头、`/search`、`/config.json` 与 2.x 相同；其余全部不同。
+在 magic-api 1.7.5 实例（magic-script 1.6.4，Java 8，资源存数据库）上实测。登录、`Magic-Token` 头、`/search`、`/config.json` 与 2.2.2 相同；其余全部不同。
 
-## 和 2.x 的差别
+## 和 2.2.2 的差别
 
-| 项 | 1.x | 2.x |
+| 项 | 1.x | 2.2.2 |
 |---|---|---|
 | 资源树 | 无，用 `/group/list?type=`、`/list`、`/function/list`、`/datasource/list` 自己拼 | `POST /resource` |
 | 保存 body | **明文 JSON**，`application/json` | ROT13(Base64(JSON))，`application/octet-stream` |

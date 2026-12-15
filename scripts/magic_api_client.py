@@ -4,14 +4,12 @@
 两层：本模块是底层实现 + **只读 CLI**（login/config/tree/show/search）；
 写操作只能经 scripts/magic_api_guard.py 的批准流程，本模块的写函数未授权时抛 GateError。
 
-支持三个大版本（按 {web}/config.json 的 version 自动选择；1.x 与 2.x 依据源码与实跑，3.x 依据工作台前端的实际调用）：
-  3.x（按工作台前端实现）
-    - 资源接口与 2.x 同形（/resource、/resource/file/{folder}/save、folder/save、delete、move、lock）
-    - 保存 body 是**明文 JSON**（`sendJson`），不加密；多一个 `?auto=0|1`
+只分两类，按 {web}/config.json 的 version 自动选择：
+  高于 2.2.2 的版本，一律按 2.2.2 处理，只有两处例外（以实测为准）：
+    - 保存文件的 body 是**明文 JSON**（工作台前端用 `sendJson`），不加密，多一个 `?auto=0|1`
     - delete / move / lock / unlock / search 即使前端发 JSON body，服务端仍按
       request param 绑定，所以仍要发表单（发 JSON 时参数为 null，回 1007）
-    - 资源树多一棵 `json-config`
-  2.x（按 2.2.2 源码实现）
+  2.2.2 及以下（按 2.2.2 源码实现）
     - 资源树 POST /resource；文件统一走 /resource/file/{folder}/save
     - 保存 body 是 ROT13(Base64(JSON))，且必须 Content-Type: application/octet-stream
       （用表单类型时 Spring 会提前把 body 消费成参数，服务端读到空串）
@@ -217,15 +215,15 @@ def form(path, **kw):
 def action(path, **kw):
     """删除/迁移/锁定/搜索这类动作：三个版本都按表单（请求参数）绑定。
 
-    3.x 的工作台前端发 JSON body，但 3.0.1 服务端仍按 request param 绑定：
+    高版本的工作台前端发 JSON body，但服务端仍按 request param 绑定：
     发 JSON 时参数为 null，delete/move/lock 一律回「找不到对应文件或分组」。
     """
     return form(path, **kw)
 
 
 def save_resource(folder, entity):
-    """写文件：3.x 明文 JSON，2.x 加密 octet-stream（1.x 不走这里）。"""
-    if is_v3():
+    """写文件：高于 2.2.2 明文 JSON，2.2.2 及以下加密 octet-stream（1.x 不走这里）。"""
+    if is_newer():
         return call("/resource/file/%s/save?auto=0" % folder, entity)
     return call("/resource/file/%s/save" % folder, encrypt_entity(entity), "application/octet-stream")
 
@@ -243,18 +241,25 @@ def config():
     return _CONFIG[WEB]
 
 
-def major():
-    """1 / 2 / 3。3.x 没有公开源码，协议按工作台前端对齐。"""
-    v = str(config().get("version") or "")
-    return int(v.split(".")[0]) if v[:1].isdigit() else 0
+VERSION = (2, 2, 2)   # 分界点：更高版本按 2.2.2 对待，只有两处协议例外
+
+
+def version():
+    """config.json 的 version 解析成 (major, minor, patch)，解析不出来就返回 (0,0,0)。"""
+    parts = []
+    for piece in str(config().get("version") or "").split(".")[:3]:
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts + [0] * (3 - len(parts)))
 
 
 def is_v1():
-    return major() == 1
+    return version()[0] == 1
 
 
-def is_v3():
-    return major() >= 3
+def is_newer():
+    """高于 2.2.2：行为按 2.2.2 处理，只有保存编码与动作参数绑定按实测差异走。"""
+    return version() > VERSION
 
 
 def _join(*parts):
@@ -373,7 +378,7 @@ def save_group(kind, name, path=None, parent_id=None, gid=None):
     if parent_id is not None:
         body["parentId"] = parent_id
     if not v1:
-        # 3.x 前端发 folder/save 前会丢掉这几个树上的临时字段
+        # 高版本前端发 folder/save 前会丢掉这几个树上的临时字段
         for k in ("children", "opened", "folder"):
             body.pop(k, None)
         return call("/resource/folder/save", body)

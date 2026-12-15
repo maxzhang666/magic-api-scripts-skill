@@ -5,7 +5,7 @@ skill 里的模块清单来自 `magic-api 2.2.2` + Spring Boot 默认装配。**
 ## 只读枚举（不需要登录令牌也能试,建议带）
 
 ```bash
-curl -s http://host/magic/web/classes        # 2.x / 3.x；1.x 是 /classes
+curl -s http://host/magic/web/classes        # 2.2.2 及以上；1.x 也是 /classes
 ```
 
 返回三类:
@@ -41,4 +41,4 @@ python3 scripts/magic_api_guard.py classes file       # 打印某个模块的方
 2. 文档里写了、`/classes` 里没有的模块 → 不能假设能用；写进交付说明的「部署前提」。
 3. `/classes` 里有的模块 → 用它的真签名，别按名字猜参数顺序。
 4. 自定义模块的行为（尤其 `file` 的 S3 与 Excel）没有在本文验证过，只验证了签名可枚举。真用之前调一次最小请求。
-5. 1.x 也支持 `/classes`；模块集合通常更小，别把 2.x/3.x 的清单当 1.x 的。
+5. 1.x 也支持 `/classes`；模块集合通常更小，别把 2.2.2 的清单当 1.x 的。

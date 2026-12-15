@@ -1,6 +1,6 @@
 ---
 name: magic-api-script
-description: Use when writing, reviewing, debugging or explaining magic-api API/function scripts, MagicScript syntax, `db` SQL markers and dynamic SQL tags, `exit`/`assert` error responses, read-without-lock (NOLOCK) data conventions, or when creating, updating and maintaining APIs on a magic-api 1.x / 2.x / 3.x instance through its HTTP workbench API — including checking a deployment's real modules with `/classes`, probing which syntax it supports, and gating writes behind user approval.
+description: Use when writing, reviewing, debugging or explaining magic-api API/function scripts, MagicScript syntax, `db` SQL markers and dynamic SQL tags, `exit`/`assert` error responses, read-without-lock (NOLOCK) data conventions, or when creating, updating and maintaining APIs on a magic-api 1.x / 2.2.2 (or newer) instance through its HTTP workbench API — including checking a deployment's real modules with `/classes`, probing which syntax it supports, and gating writes behind user approval.
 ---
 
 # magic-api 脚本与平台操作
@@ -15,7 +15,7 @@ description: Use when writing, reviewing, debugging or explaining magic-api API/
 
 只有脚本没有落库，等于代码没提交；只有落库不懂脚本，就会写出查不到数据的接口。
 
-脚本侧结论来自 `magic-api 2.2.2` + `magic-script 1.9.0` 的源码对照或实跑验证；标「实测」的都在 `verify/` 有可执行断言。平台操作覆盖 1.x、2.x、3.x 三套工作台接口，按 `config.json` 自动切换。3.x 的脚本运行时与 2.x 同源，脚本结论按 2.2.2 对待；1.x 带的是 `magic-script 1.6.x`，用 [兼容性探针](references/compat-probe.md) 让目标部署自己证明。
+脚本侧结论来自 `magic-api 2.2.2` + `magic-script 1.9.0` 的源码对照或实跑验证；标「实测」的都在 `verify/` 有可执行断言。平台操作分两类：`1.x` 的工作台接口，与 `2.2.2`（**更高的版本一律按 2.2.2 处理**，只有保存编码、动作接口参数绑定两处按实测差异走）。1.x 带的是 `magic-script 1.6.x`，脚本语法用 [兼容性探针](references/compat-probe.md) 让目标部署自己证明。
 
 ## 先看生命周期
 
@@ -103,16 +103,16 @@ python3 scripts/magic_api_guard.py --mode write update --id <id> --script-file n
 
 ### 最容易绊住的
 
-- **先认版本。** `GET {web}/config.json` 的 `version`：1.x、2.x、3.x 是三套工作台接口（3.x 保存是明文 JSON，1.x 连 `/resource` 都没有），客户端自动切换；手写请求时按 [workbench-api](references/workbench-api.md) 对应章节。
-- **保存 body 各版本不同。** 2.x 是 ROT13(Base64(JSON)) + `application/octet-stream`，用表单类型会被 Spring 提前消费成空串，症状是 `code:-1, message:null`；1.x、3.x 是明文 JSON。接口选项：1.x 是 `option` 字符串，2.x/3.x 是 `options` 数组。
-- **文件类型必须与分组类型一致。** 2.x 服务端抛 `ClassCastException`；1.x 服务端不拦，错放后函数会混进接口列表。
+- **先认版本。** `GET {web}/config.json` 的 `version`：只有两类——`1.x`（没有 `/resource`，走 `/group/*`）和 `2.2.2`（更高版本同样按它处理）。客户端自动切换；手写请求时按 [workbench-api](references/workbench-api.md) 对应章节。
+- **保存 body 不是处处相同。** `2.2.2` 是 ROT13(Base64(JSON)) + `application/octet-stream`，用表单类型会被 Spring 提前消费成空串，症状是 `code:-1, message:null`；1.x 与高于 2.2.2 的部署是明文 JSON。接口选项：1.x 是 `option` 字符串，2.2.2 及更高是 `options` 数组。
+- **文件类型必须与分组类型一致。** 2.2.2 及更高版本由服务端抛 `ClassCastException`；1.x 服务端不拦，错放后函数会混进接口列表。
 - **URL = 站点根 + `prefix` + 分组 path 链 + 文件 path**。改分组 path 会让该分组下所有接口 URL 一次性全变。
 - **更新用「读当前实体再合并」**，接口和分组都是整体覆盖，凭记忆重建会丢参数定义、选项，分组还会被移到根。1.x 分组冲突时服务端不更新却返回成功，要回读确认。
-- **动作类接口发参数、别发 JSON**：3.0.1 的前端对 delete/move/lock 发 JSON body，服务端却按 request param 绑定，发 JSON 一律回 `1007`。文件保存才发 JSON。
+- **动作类接口发参数、别发 JSON**：高版本前端对 delete/move/lock 发 JSON body，服务端却按 request param 绑定，发 JSON 一律回 `1007`。文件保存才发 JSON。
 - **权限按实例配置，不按版本。** 有的账号能建能改能锁、却不能删也不能解锁（`-10`）。**动手前拿一次性分组试删**；确认不了就别锁——锁了自己解不开。建的东西删不掉时改成 `exit 0, '…待清理'` 交给管理员。
 - **写操作只在自己的测试分组里做。** 用户没明确放行的分组，一个写操作都不要做；「建个文件夹」不等于「可以建接口/迁移/锁定」。
 
-完整流程（建/改/调试/迁移/锁/搜索/导出/删除）见 [workbench-api](references/workbench-api.md)；1.x 与 3.x 的差异各在 [workbench-api-1x](references/workbench-api-1x.md)、[workbench-api-3x](references/workbench-api-3x.md)，只在对应版本时打开。
+完整流程（建/改/调试/迁移/锁/搜索/导出/删除）见 [workbench-api](references/workbench-api.md)；1.x 的接口差异在 [workbench-api-1x](references/workbench-api-1x.md)，高于 2.2.2 的少数差异在 [workbench-api-newer](references/workbench-api-newer.md)，只在对应版本时打开。
 
 ## 路由表
 
@@ -130,7 +130,7 @@ python3 scripts/magic_api_guard.py --mode write update --id <id> --script-file n
 | 任务涉及 | 读 |
 |---|---|
 | 建/改/删/迁移/锁定/搜索/导出、请求体加密、错误码、函数调用约定 | [references/workbench-api.md](references/workbench-api.md) |
-| 目标部署是 1.x / 3.x 时的接口差异 | [workbench-api-1x](references/workbench-api-1x.md) / [workbench-api-3x](references/workbench-api-3x.md) |
+| 目标部署是 1.x、或高于 2.2.2 时的接口差异 | [workbench-api-1x](references/workbench-api-1x.md) / [workbench-api-newer](references/workbench-api-newer.md) |
 | 换了个部署、要确认语法是否通用 | [references/compat-probe.md](references/compat-probe.md) |
 | 确认这个部署到底有哪些模块、方法签名 | [references/runtime-surface.md](references/runtime-surface.md) |
 | 直接敲命令 | `python3 scripts/magic_api_guard.py --help` |
@@ -139,14 +139,14 @@ python3 scripts/magic_api_guard.py --mode write update --id <id> --script-file n
 
 脚本侧：参数名与 API 定义一致、无 `query` 假设 · 值条件全 `#{}` 且不写进引号 · 空集合 fail-closed · 分页用 `db.page` · 读查询按库类型处理 NOLOCK，例外场景不加 · 失败用 `exit`/`assert` 不伪造成功 · 金额不经过 `double` · 插件模块已确认注册 · 跨脚本只传位置参数。
 
-平台侧：先看 `config.json` 的版本和 `web`/`prefix` · 2.x 落库用 octet-stream + ROT13 · 文件类型匹配分组类型 · 参数类型写 `DataType` 枚举名 · 接口和分组更新都走读-合并-写回 · 改 `path` 后已通知调用方 · 删分组前确认过子树 · 并发编辑用了锁 · 临时资源已删除或已失效并标记。
+平台侧：先看 `config.json` 的版本和 `web`/`prefix` · 2.2.2 落库用 octet-stream + ROT13 · 文件类型匹配分组类型 · 参数类型写 `DataType` 枚举名 · 接口和分组更新都走读-合并-写回 · 改 `path` 后已通知调用方 · 删分组前确认过子树 · 并发编辑用了锁 · 临时资源已删除或已失效并标记。
 
 ## 证据与复跑
 
 ```bash
 bash verify/run.sh              # 语法与 SQL：59 条断言
 python3 verify/workbench_e2e.py # 平台协议：29 条，起真实实例
-python3 verify/client_protocol.py # 三套协议的分发：37 条，不起实例
+python3 verify/client_protocol.py # 协议分发：39 条，不起实例
 python3 verify/guard_test.py    # 门禁与探针：63 条，不起实例
 python3 verify/client_e2e.py    # 客户端生命周期：39 条（2.2.2）
 MAGIC_API_VERSION=1.7.5 python3 verify/client_e2e.py   # 同一流程跑 1.x：40 条

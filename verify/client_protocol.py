@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """magic_api_client.py 的协议分发回归（不需要实例，毫秒级）。
 
-只替换 HTTP 层，断言每个命令在 1.x / 2.x / 3.x 下发出的请求形状：
+只替换 HTTP 层，断言每个命令在 1.x、2.2.2、高于 2.2.2 的部署上发出的请求形状：
 路径、Content-Type、body 是否加密、表单还是 JSON。
 
-为什么要这个：3.x 没有公开 jar，起不了本地实例；而写请求形状又必须固定下来。
+为什么要这个：高于 2.2.2 的版本没有公开 jar，起不了本地实例；而写请求形状又必须固定下来。
 
 用法：python3 verify/client_protocol.py
 """
@@ -83,59 +83,59 @@ for version, web, prefix, want in [
 cli.WEB = "http://h:1/ctx/workbench"
 cli._CONFIG.clear()
 cli._CONFIG[cli.WEB] = {"version": "3.0.1", "web": "ctx/workbench", "prefix": None}
-check("3.x 生产配置：web 不带前导 / 也不产生双斜杠",
+check("高版本部署：web 不带前导 / 也不产生双斜杠",
       cli.public_url("/x"), "http://h:1/x")
 
-# ---------- 3.x：写文件是明文 JSON ----------
+# ---------- 高于 2.2.2：写文件是明文 JSON ----------
 
 install("3.0.1")
 cli.save_api("g1", "hello", "hello", "return 1;")
 e = last()
-check("3.x 保存接口走 /resource/file/api/save?auto=0", e["path"], "/resource/file/api/save?auto=0")
-check("3.x 保存接口是 JSON", e["ctype"], "application/json")
-check("3.x 保存接口 body 不加密", sent_json(e)["script"], "return 1;")
-check("3.x 保存接口带分组 id", sent_json(e)["groupId"], "g1")
+check("高版本 保存接口走 /resource/file/api/save?auto=0", e["path"], "/resource/file/api/save?auto=0")
+check("高版本 保存接口是 JSON", e["ctype"], "application/json")
+check("高版本 保存接口 body 不加密", sent_json(e)["script"], "return 1;")
+check("高版本 保存接口带分组 id", sent_json(e)["groupId"], "g1")
 
 install("3.0.1")
 cli.save_function("g2", "fn", "fn", "return 2;")
 e = last()
-check("3.x 保存函数走 /resource/file/function/save?auto=0",
+check("高版本 保存函数走 /resource/file/function/save?auto=0",
       e["path"], "/resource/file/function/save?auto=0")
-check("3.x 保存函数是 JSON", e["ctype"], "application/json")
+check("高版本 保存函数是 JSON", e["ctype"], "application/json")
 
-# ---------- 3.x：动作类接口仍用表单参数 ----------
-# 3.0.1 的前端发 JSON body，但服务端按 request param 绑定：发 JSON 时参数为 null，
+# ---------- 高于 2.2.2：动作类接口仍用表单参数 ----------
+# 前端发 JSON body，但服务端按 request param 绑定：发 JSON 时参数为 null，
 # 实测 delete/move 会回 1007「找不到对应文件或分组」。所以这里锁住「必须发表单」。
 
 install("3.0.1")
 cli.delete("id1")
 e = last()
-check("3.x 删除走 /resource/delete", e["path"], "/resource/delete")
-check("3.x 删除用表单参数", urllib.parse.parse_qs(e["data"]), {"id": ["id1"]})
-check("3.x 删除是表单 Content-Type", e["ctype"], "application/x-www-form-urlencoded")
+check("高版本 删除走 /resource/delete", e["path"], "/resource/delete")
+check("高版本 删除用表单参数", urllib.parse.parse_qs(e["data"]), {"id": ["id1"]})
+check("高版本 删除是表单 Content-Type", e["ctype"], "application/x-www-form-urlencoded")
 
 install("3.0.1")
 cli.move("id1", "g9")
-check("3.x 迁移参数", urllib.parse.parse_qs(last()["data"]), {"src": ["id1"], "groupId": ["g9"]})
+check("高版本 迁移参数", urllib.parse.parse_qs(last()["data"]), {"src": ["id1"], "groupId": ["g9"]})
 
 install("3.0.1", respond=lambda p, d: {"code": 1, "message": "ok", "data": True})
 cli.lock("id1")
-check("3.x 锁定路径", last()["path"], "/resource/lock")
-check("3.x 锁定参数", urllib.parse.parse_qs(last()["data"]), {"id": ["id1"]})
+check("高版本 锁定路径", last()["path"], "/resource/lock")
+check("高版本 锁定参数", urllib.parse.parse_qs(last()["data"]), {"id": ["id1"]})
 cli.lock("id1", unlock=True)
-check("3.x 解锁路径", last()["path"], "/resource/unlock")
-check("3.x 解锁也是表单", last()["ctype"], "application/x-www-form-urlencoded")
+check("高版本 解锁路径", last()["path"], "/resource/unlock")
+check("高版本 解锁也是表单", last()["ctype"], "application/x-www-form-urlencoded")
 
 install("3.0.1")
 cli.search("abc")
-check("3.x 搜索参数", urllib.parse.parse_qs(last()["data"]), {"keyword": ["abc"]})
+check("高版本 搜索参数", urllib.parse.parse_qs(last()["data"]), {"keyword": ["abc"]})
 
-# ---------- 3.x：分组保存 ----------
+# ---------- 高于 2.2.2：分组保存 ----------
 
 install("3.0.1")
 cli.save_group("api", "demo", "/demo", parent_id="0")
-check("3.x 新建分组走 folder/save", last()["path"], "/resource/folder/save")
-check("3.x 新建分组 body", sent_json(last()),
+check("高版本 新建分组走 folder/save", last()["path"], "/resource/folder/save")
+check("高版本 新建分组 body", sent_json(last()),
       {"name": "demo", "type": "api", "parentId": "0", "path": "/demo"})
 
 tree = {"api": {"node": {"id": "0"}, "children": [
@@ -154,16 +154,16 @@ def retree(path, data):
 install("3.0.1", respond=retree)
 cli.save_group("api", "demo2", gid="g1")
 body = sent_json(last())
-check("3.x 更新分组仍走 folder/save", last()["path"], "/resource/folder/save")
-check("3.x 更新分组保留 paths/options", (body["paths"], body["options"]), ([], []))
-check("3.x 更新分组带回 type", body["type"], "api")
-check("3.x 更新分组没传父分组就不动它", body["parentId"], "0")
-check("3.x 更新分组去掉了树字段",
+check("高版本 更新分组仍走 folder/save", last()["path"], "/resource/folder/save")
+check("高版本 更新分组保留 paths/options", (body["paths"], body["options"]), ([], []))
+check("高版本 更新分组带回 type", body["type"], "api")
+check("高版本 更新分组没传父分组就不动它", body["parentId"], "0")
+check("高版本 更新分组去掉了树字段",
       [k for k in ("children", "opened", "folder") if k in body], [])
 
 install("3.0.1", respond=retree)
-check("3.x 按全路径找分组", cli.find("/demo"), "g1")
-check("3.x 树里能看到接口", [n["id"] for _, n in cli.flatten(cli.tree("api"))], ["0", "g1", "f1"])
+check("高版本 按全路径找分组", cli.find("/demo"), "g1")
+check("高版本 树里能看到接口", [n["id"] for _, n in cli.flatten(cli.tree("api"))], ["0", "g1", "f1"])
 
 # ---------- 2.x：不变 ----------
 
@@ -180,6 +180,12 @@ install("2.2.2")
 cli.delete("id1")
 check("2.x 删除仍用表单", urllib.parse.parse_qs(last()["data"]), {"id": ["id1"]})
 check("2.x 删除 Content-Type", last()["ctype"], "application/x-www-form-urlencoded")
+
+# 分界点：2.2.2 仍用加密保存；高于它就按「更高版本」走明文（差异只在更高版本上出现过）
+install("2.2.3")
+cli.save_api("g1", "hello", "hello", "return 1;")
+check("2.2.3 已跨过分界点，保存改走明文 JSON", last()["ctype"], "application/json")
+check("2.2.3 保存路径带 auto", last()["path"], "/resource/file/api/save?auto=0")
 
 # ---------- 1.x：不变 ----------
 

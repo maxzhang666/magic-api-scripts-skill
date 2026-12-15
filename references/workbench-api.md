@@ -2,7 +2,7 @@
 
 magic-api 的管理界面背后是一组 REST 接口，可以直接用 HTTP 调用：建分组、建/改/删接口、建函数脚本、锁、迁移、搜索。自动化创建和更新 API 时走这条路，不必手工点界面。
 
-**优先用 `scripts/magic_api_guard.py`，不要手搓加密和 URL。** 它把本文所有步骤封装成了命令，按实例版本自动切换 1.x / 2.x / 3.x 协议，并且**写操作必须先出预览、拿摘要、经用户批准**才执行（底层是 `magic_api_client.py`，那个的写函数没有一次性授权码就直接拒绝）。对共享实例务必加 `--allow-group` 限定写入范围，`run`（调用已发布接口）属于 destroy 级：
+**优先用 `scripts/magic_api_guard.py`，不要手搓加密和 URL。** 它把本文所有步骤封装成了命令，按实例版本区分 1.x 与 2.2.2（更高版本按 2.2.2 处理），并且**写操作必须先出预览、拿摘要、经用户批准**才执行（底层是 `magic_api_client.py`，那个的写函数没有一次性授权码就直接拒绝）。对共享实例务必加 `--allow-group` 限定写入范围，`run`（调用已发布接口）属于 destroy 级：
 
 ```bash
 export MAGIC_URL=http://host/magic/web      # 必填 = 站点根 + context-path + magic-api.web
@@ -14,32 +14,32 @@ python3 scripts/magic_api_guard.py --mode write group --name demo --path /demo
 
 只有当客户端缺一个子命令、或你在别的语言里实现时，才需要读下面的协议细节。
 
-**本文只讲 2.x 与三个版本共有的部分。** 1.x 与 3.x 各有一册，只在对应版本时打开：
+**本文以 2.2.2 为基准，高于 2.2.2 的版本也按它处理。** 只有两处需要另看：
 
 | 版本 | 读 |
 |---|---|
 | 1.x（如 1.7.5） | [workbench-api-1x.md](workbench-api-1x.md) |
-| 3.x（如 3.0.1） | [workbench-api-3x.md](workbench-api-3x.md) |
+| 高于 2.2.2 的版本（保存编码、动作接口参数） | [workbench-api-newer.md](workbench-api-newer.md) |
 
-## 先认版本：1.x、2.x、3.x 是三套工作台接口
+## 先认版本：只有 1.x 与 2.2.2 两类
 
 ```bash
 curl http://host/magic/web/config.json     # 不需要登录；三个大版本都有
 # 1.x => {"version":"1.7.5","web":"/workbench","prefix":"/", ...}
-# 3.x => {"version":"3.0.1","web":"<某前缀>/workbench","prefix":null, ...}
+# 更高 => {"version":"3.0.1","web":"<某前缀>/workbench","prefix":null, ...}
 ```
 
 | `version` | 走哪一节 | 判定依据 |
 |---|---|---|
 | `1.` | [workbench-api-1x](workbench-api-1x.md) | 没有 `/resource`，分组走 `/group/*` |
-| `2.` | 本文 2.x 各节 | 文件保存 body 加密 |
-| `3.` | [workbench-api-3x](workbench-api-3x.md) | 有 `/resource`，但保存 body 是明文 JSON |
+| `2.2.2` 及以下 | 本文各节 | 文件保存 body 加密 |
+| `3.` 及更高 | 按 2.2.2 处理，只有两处查 [workbench-api-newer](workbench-api-newer.md) | 有 `/resource`，但保存 body 是明文 JSON、动作接口仍要参数 |
 
-- `web` 是管理接口前缀，不一定是 `/magic/web`。3.x 的 `web` 可能**不带前导 `/`**，拼 URL 时按「去尾斜杠 + 补路径」处理。
+- `web` 是管理接口前缀，不一定是 `/magic/web`，也可能**不带前导 `/`**；拼 URL 时按「去尾斜杠 + 补路径」处理。
 - `prefix` 是已发布接口的 URL 前缀，可能为 `null`。接口 URL = 站点根 + context-path + `prefix` + 分组 path 链 + 接口 path。
-- 3.x 的 `resource.prefix` 是**资源存储路径前缀**，不是接口 URL 前缀，别混用。
+- `resource.prefix` 是**资源存储路径前缀**，不是接口 URL 前缀，别混用。
 
-本文「前提」到「错误码」各节全部在 **magic-api 2.2.2 实跑验证**（Spring Boot 2.7 + H2，`magic-api.web=/magic/web`）。端口、前缀按部署替换。`magic_api_client.py` 按 `config.json` 的版本自动切换三套协议。
+本文「前提」到「错误码」各节全部在 **magic-api 2.2.2 实跑验证**（Spring Boot 2.7 + H2，`magic-api.web=/magic/web`）。端口、前缀按部署替换。高于 2.2.2 的版本同样适用，例外见 [workbench-api-newer](workbench-api-newer.md)。
 
 ## 前提：`magic-api.web` 必须配置
 
@@ -270,7 +270,7 @@ post("/resource/delete", urllib.parse.urlencode({"id": aid}), "application/x-www
 - `POST /push` 与 `receivePush`：集群同步，需要两端都配 `magic-api.secret-key` 与目标地址，签名算法是 `SignUtils.sign(timestamp, secretKey, mode, bytes)`。
 - `POST /download` 的 `resources` 参数：`[]` 表示全部；只导部分资源时传 `SelectedResource` 列表。
 - `/backup/*`：需要 `magic-api.backup.enable=true` 且配置备份实现，否则统一返回 `code 1034`。
-- 2.x 的数据库模式资源存储（`magic-api.resource.type=database`）：行为应与文件模式一致，未实测。1.x 的数据库模式可用，上面的 1.x 结论都成立。
+- 2.2.2 的数据库模式资源存储（`magic-api.resource.type=database`）：行为应与文件模式一致，未实测。1.x 的数据库模式可用，上面的 1.x 结论都成立。
 - 1.x 的 `/datasource/save`：按源码实现，未建过数据源（避免改动共享实例的配置）。
 
 ## 与界面行为等价性

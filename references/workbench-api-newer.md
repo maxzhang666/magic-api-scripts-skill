@@ -1,23 +1,23 @@
-# 3.x 工作台接口（3.0.1）
+# 高于 2.2.2 的工作台接口
 
-返回 [workbench-api.md](workbench-api.md)（2.x 与三版共有部分）。
+返回 [workbench-api.md](workbench-api.md)（2.2.2 与共有部分）。
 
-3.x 没有公开源码（Maven Central 最高只有 2.2.2），拿不到 jar。本节依据两处：工作台前端（`{web}/assets/index.*.js`）实际发出的请求，以及只读接口与一次性分组里的写操作验证。
+高于 2.2.2 的版本**一律按 2.2.2 处理**，只有下面这些点位不同。它们没有公开源码可查（Maven Central 最高只到 2.2.2），依据是工作台前端（`{web}/assets/index.*.js`）的实际调用与接口验证。
 
-## 和 2.x 的差别
+## 和 2.2.2 的差别
 
-| 项 | 3.x（实测） | 2.x |
+| 项 | 高于 2.2.2 | 2.2.2 |
 |---|---|---|
-| 资源树 | `POST /resource`，形状同 2.x，多一棵 `json-config`（另有 `api`、`function`、`datasource`） | `POST /resource`，只有三棵 |
+| 资源树 | `POST /resource`，形状同 2.2.2，可能多一棵 `json-config` | `POST /resource`，三棵 |
 | 保存文件 | `POST /resource/file/{type}/save?auto=0`，**明文 JSON**，`Content-Type: application/json` | ROT13(Base64(JSON))，`application/octet-stream` |
 | 删除/迁移/锁定 | **仍按 request param 绑定，要发表单**；验证/迁移/锁定都实测通过 | 表单参数 |
 | 分组保存 | `POST /resource/folder/save`，**只发** `{id,name,parentId,type,path,paths,options}`——前端会先 `delete children/opened/folder` | 整个 Group 实体 |
-| 接口选项 | `options` 数组（同 2.x）；没有 1.x 那种 `option` 字符串 | `options` 数组 |
+| 接口选项 | `options` 数组（同 2.2.2）；没有 1.x 那种 `option` 字符串 | `options` 数组 |
 | 资源存储 | 常见是 `resource.type=database`，表名带版本后缀（见 `config.json`） | 文件或数据库 |
 
 ## 前端发 JSON、服务端只认参数（实测踩到）
 
-工作台前端对 delete / move / lock 用的是 `Y.send(url, {id})`，axios 会发 JSON body。但 3.0.1 服务端对应方法签名是 `String id` 这类 request param，JSON body 里的值**绑定不上**，结果是：
+工作台前端对 delete / move / lock 用的是 `Y.send(url, {id})`，axios 会发 JSON body。但服务端对应方法签名是 `String id` 这类 request param，JSON body 里的值**绑定不上**，结果是：
 
 | 请求 | 结果 |
 |---|---|
@@ -39,7 +39,7 @@
 
 ## 改坏了怎么退：`/backup*`
 
-3.x 的每个资源都有版本历史，改脚本写错可直接回滚，不必手工恢复。
+每个资源都有版本历史，改脚本写错可直接回滚，不必手工恢复。
 
 ```bash
 # 某资源的备份列表（按时间倒序）
@@ -63,7 +63,7 @@ GET  /backups?timestamp=
 
 ## 断点调试：`/console`（WebSocket）
 
-2.x/3.x 的工作台调试不是普通 HTTP，而是 WebSocket：`ws(s)://<host>/<web>/console`。编辑器用它传断点、单步、变量值和控制台输出。
+工作台调试不是普通 HTTP，而是 WebSocket：`ws(s)://<host>/<web>/console`。编辑器用它传断点、单步、变量值和控制台输出。
 
 对自动化的意义：
 
@@ -71,7 +71,7 @@ GET  /backups?timestamp=
 - 但它是有状态的会话，脚本化成本高；一次性排查用 `try/catch` 返回 `e.getMessage()` 更快（见「现状与坑」里 `throwException=false` 那条）。
 - 连不上 console 说明部署关了调试或网关不放行 WebSocket，这不影响接口本身。
 
-## 3.x 多出来的接口
+## 可能多出来的接口
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
@@ -86,12 +86,12 @@ GET  /backups?timestamp=
 | POST | `/resource/folder/copy {src,target}` | 复制分组 |
 | WS | `/console` | 调试控制台（WebSocket），传断点/变量/控制台输出 |
 
-## 与 2.x 的行为差异（协议层面）
+## 与 2.2.2 的行为差异（协议层面）
 
 - **`tree` 不含脚本**：要取正文用 `GET /resource/file/{id}`；详情里多了 `createBy`/`updateBy`，`lock` 为 `"1"` 表示已锁。
 - **保存走 `?auto=0`**：`auto=1` 是编辑器自动保存语义；程序化保存统一发 `0`。
-- **`/options` 比 2.x 多 `disabled_validate_request_body`**：每个部署的选项集合都可能不同，以 `GET /options` 为准。
+- **`/options` 可能比 2.2.2 多 `disabled_validate_request_body`**：每个部署的选项集合都可能不同，以 `GET /options` 为准。
 - **`require_login` 不产生访问控制**：接口级、分组级都设成 `true` 时匿名照样能调。实例没开强制登录（`requireLogin()` 为 false）时这个选项只是标记；要真的挡住得用 `permission` / `role` 或网关。
-- **权限按实例配置，不按版本**：同一个 3.x 可以有只读账号、能建不能删的账号、全权限账号。**先探权限再动手**：拿一个一次性分组试建、试删，再决定要不要写。
+- **权限按实例配置，不按版本**：同一个版本可以有只读账号、能建不能删的账号、全权限账号。**先探权限再动手**：拿一个一次性分组试建、试删，再决定要不要写。
 
 `config.json` 里的 `web`、`prefix`、`autoImportModule`、`sqlColumnCase`、`throwException`、`responseCodeConfig` 逐部署不同，全部以目标实例返回值为准，不要照抄本文的示例值。
